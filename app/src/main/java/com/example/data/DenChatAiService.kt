@@ -2,8 +2,7 @@ package com.example.data
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.example.security.configureAppCheck
-import com.example.security.refreshAppCheckToken
+import com.example.security.ensureValidAppCheckToken
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -137,17 +136,23 @@ class DenChatAiService {
         fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T,
     ): T {
+        val appContext = FirebaseApp.getInstance().applicationContext
+        val preflight = ensureValidAppCheckToken(appContext, forceRefresh = false)
+        if (!preflight.isValid) {
+            throw IllegalStateException("App Check imeshindikana (${preflight.detail}). Hakikisha mtandao upo kisha ufungue DEN CHAT mara moja.")
+        }
+
         return try {
             runPrimaryThenFallback(primary, fallback, primaryTimeoutMs, fallbackTimeoutMs, block)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isAppCheckError(e)) throw e
-            Log.w(TAG, "App Check token error; forcing token refresh and retrying once", e)
-            runCatching {
-                configureAppCheck(FirebaseApp.getInstance().applicationContext, null)
+            Log.w(TAG, "App Check token error; reinstalling provider & forcing JWT refresh", e)
+            val refreshed = ensureValidAppCheckToken(appContext, forceRefresh = true)
+            if (!refreshed.isValid) {
+                throw IllegalStateException("App Check imeshindikana kusasishwa (${refreshed.detail}).")
             }
-            refreshAppCheckToken(forceRefresh = true)
             delay(350L)
             runPrimaryThenFallback(primary, fallback, primaryTimeoutMs, fallbackTimeoutMs, block)
         }

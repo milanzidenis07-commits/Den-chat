@@ -2,13 +2,16 @@ package com.example.security
 
 import android.content.Context
 import android.content.Intent
+import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
 
 private const val TAG = "AppCheckInit"
 
@@ -18,6 +21,11 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 private const val META_PREFS_NAME = "denchat_appcheck_meta"
 private const val META_INTENT_TOKEN_SET = "intent_debug_token_set"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+data class AppCheckTokenStatus(
+    val isValid: Boolean,
+    val detail: String,
+)
 
 private val appCheckLock = Any()
 @Volatile
@@ -33,7 +41,7 @@ private fun resolveRecaptchaSiteKey(context: Context): String? {
     return context.getString(resId).takeIf { it.isNotBlank() }
 }
 
-fun configureAppCheck(context: Context, intent: Intent?) {
+fun configureAppCheck(context: Context, intent: Intent?, forceReinstall: Boolean = false) {
     synchronized(appCheckLock) {
         try {
             val appContext = context.applicationContext ?: context
@@ -42,7 +50,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
 
             val debugToken = if (BuildConfig.DEBUG) intent?.getStringExtra(DEBUG_TOKEN_EXTRA) else null
-            if (providerInstalled && debugToken.isNullOrEmpty()) {
+            if (providerInstalled && !forceReinstall && debugToken.isNullOrEmpty()) {
                 return
             }
 
@@ -85,7 +93,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                             RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                         )
                         providerInstalled = true
-                        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for physical device.")
+                        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for physical device (force=$forceReinstall).")
                     } else {
                         appCheck.installAppCheckProviderFactory(
                             DebugAppCheckProviderFactory.getInstance()
@@ -101,7 +109,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     providerInstalled = true
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed (force=$forceReinstall).")
                 } else {
                     Log.e(TAG, "recaptcha_site_key string resource not found or blank in package.")
                 }
@@ -112,12 +120,79 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
+private fun isValidAppCheckJwt(token: String): Boolean {
+    if (token.isBlank() || token.length < 80) return false
+    val parts = token.split('.')
+    if (parts.size != 3 || parts.any { it.isBlank() }) return false
+    return decodeAppCheckDummyError(token) == null
+}
+
+private fun decodeAppCheckDummyError(token: String): String? {
+    if (token.isBlank() || token.count { it == '.' } >= 2) return null
+    return try {
+        val decoded = String(
+            Base64.decode(token, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+            Charsets.UTF_8,
+        )
+        if (decoded.trim().startsWith("{")) {
+            val json = JSONObject(decoded)
+            json.optString("error").takeIf { it.isNotBlank() } ?: decoded
+        } else {
+            null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+suspend fun ensureValidAppCheckToken(
+    context: Context,
+    forceRefresh: Boolean = false,
+): AppCheckTokenStatus {
+    val appContext = context.applicationContext ?: context
+    configureAppCheck(appContext, null, forceReinstall = false)
+
+    var lastError = "Tokeni haikupatikana"
+    val attempts = listOf(
+        forceRefresh to 0L,
+        true to 750L,
+        true to 1400L,
+    )
+
+    for ((index, attempt) in attempts.withIndex()) {
+        val (shouldForceRefresh, delayBeforeMs) = attempt
+        if (index > 0) {
+            configureAppCheck(appContext, null, forceReinstall = true)
+            delay(delayBeforeMs)
+        }
+        try {
+            val result = FirebaseAppCheck.getInstance()
+                .getAppCheckToken(shouldForceRefresh)
+                .await()
+            val token = result.token
+            if (isValidAppCheckJwt(token)) {
+                return AppCheckTokenStatus(isValid = true, detail = "OK")
+            }
+            val dummyErr = decodeAppCheckDummyError(token)
+            lastError = if (dummyErr != null) {
+                "SDK error: $dummyErr"
+            } else {
+                "Tokeni si JWT halali (len=${token.length})"
+            }
+            Log.w(TAG, "App Check attempt #${index + 1} returned non-JWT token: $lastError")
+        } catch (e: Exception) {
+            lastError = e.localizedMessage ?: e.javaClass.simpleName
+            Log.w(TAG, "App Check attempt #${index + 1} threw: $lastError", e)
+        }
+    }
+
+    return AppCheckTokenStatus(isValid = false, detail = lastError)
+}
+
 suspend fun refreshAppCheckToken(forceRefresh: Boolean = true): Boolean {
     return try {
-        val tokenResult = FirebaseAppCheck.getInstance()
-            .getAppCheckToken(forceRefresh)
-            .await()
-        tokenResult.token.isNotBlank()
+        val appContext = FirebaseApp.getInstance().applicationContext
+        ensureValidAppCheckToken(appContext, forceRefresh = forceRefresh).isValid
     } catch (e: Exception) {
         Log.w(TAG, "App Check token refresh failed: ${e.message}", e)
         false

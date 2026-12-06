@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
 import com.example.data.UserProfile
+import com.example.security.ensureValidAppCheckToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +81,7 @@ fun AutoReplyScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     val settings by AutoReplyPreferences.observeSettings(context)
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readSettings(context))
@@ -260,8 +266,17 @@ fun AutoReplyScreen(
                             AutoReplyPreferences.updateSettings(context) {
                                 it.copy(masterEnabled = enabled)
                             }
-                            if (enabled && !hasListenerAccess) {
-                                onShowMessage("Kumbuka kuwasha DEN CHAT kwenye Notification Settings.")
+                            if (enabled) {
+                                scope.launch {
+                                    val status = withContext(Dispatchers.IO) {
+                                        ensureValidAppCheckToken(context, forceRefresh = true)
+                                    }
+                                    if (!status.isValid) {
+                                        onShowMessage("Onyo la App Check: ${status.detail}")
+                                    } else if (!hasListenerAccess) {
+                                        onShowMessage("Kumbuka kuwasha DEN CHAT kwenye Notification Settings.")
+                                    }
+                                }
                             }
                         },
                         testTag = "autoreply_master_switch",
