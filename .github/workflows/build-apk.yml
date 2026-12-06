@@ -32,13 +32,46 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          fi
-          if [ ! -f app/google-services.json ]; then
-            echo "::error::app/google-services.json is missing! AI Studio excludes google-services.json when pushing to GitHub. Copy app/google-services.json from AI Studio and add it either to app/google-services.json in this repo or as a GitHub Actions secret named GOOGLE_SERVICES_JSON."
-            exit 1
-          fi
+          python3 - <<'PYEOF'
+          import json, os, re, sys
+
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "")
+          target = "app/google-services.json"
+
+          if raw.strip():
+              text = raw.strip().lstrip("\ufeff")
+              # Remove markdown code fences if copied from chat/markdown
+              text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+              text = re.sub(r"\s*```$", "", text)
+              # Replace smart quotes from mobile keyboards
+              text = text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+              # Strip line-number prefixes like "1: " if copied from a viewer
+              lines = text.splitlines()
+              if lines and all(re.match(r"^\s*\d+:\s?", l) for l in lines if l.strip()):
+                  text = "\n".join(re.sub(r"^\s*\d+:\s?", "", l) for l in lines)
+              text = text.strip()
+              if not text.startswith("{") and "{" in text and "}" in text:
+                  text = text[text.find("{"):text.rfind("}") + 1]
+              try:
+                  parsed = json.loads(text)
+              except Exception as e:
+                  starts_with = text[:12].replace("\n", " ")
+                  print(f"::error::GOOGLE_SERVICES_JSON secret is not valid JSON ({e}). Starts with: {starts_with!r}, length={len(text)}. Make sure you copied ALL lines of app/google-services.json from '{' to '}'.")
+                  sys.exit(1)
+              if not isinstance(parsed, dict) or "project_info" not in parsed or "client" not in parsed:
+                  print("::error::GOOGLE_SERVICES_JSON is valid JSON but is missing 'project_info' or 'client'. Make sure you copied app/google-services.json.")
+                  sys.exit(1)
+              with open(target, "w", encoding="utf-8") as f:
+                  json.dump(parsed, f, indent=2)
+              print("Wrote validated app/google-services.json successfully.")
+          elif not os.path.exists(target):
+              print("::error::app/google-services.json is missing! Add it to app/google-services.json or set the GOOGLE_SERVICES_JSON secret.")
+              sys.exit(1)
+          else:
+              with open(target, "r", encoding="utf-8") as f:
+                  json.load(f)
+              print("Using existing app/google-services.json from repository.")
+          PYEOF
 
       - name: Prepare debug keystore
         env:
