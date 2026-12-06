@@ -1,7 +1,11 @@
 package com.example.data
 
+import android.graphics.Bitmap
 import android.util.Log
+import com.example.security.configureAppCheck
+import com.example.security.refreshAppCheckToken
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -15,6 +19,7 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
@@ -24,8 +29,12 @@ class DenChatAiService {
         private const val TAG = "DenChatAiService"
         private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
         private const val FALLBACK_MODEL = "gemini-4-hydrogen"
+        private const val VISION_PRIMARY_MODEL = "gemini-4-hydrogen"
+        private const val VISION_FALLBACK_MODEL = "gemini-3.5-flash-lite"
         private const val PRIMARY_TIMEOUT_MS = 18_000L
         private const val FALLBACK_TIMEOUT_MS = 30_000L
+        private const val VISION_PRIMARY_TIMEOUT_MS = 25_000L
+        private const val VISION_FALLBACK_TIMEOUT_MS = 35_000L
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -46,6 +55,8 @@ class DenChatAiService {
         val personaKey: String,
         val primary: GenerativeModel,
         val fallback: GenerativeModel,
+        val visionPrimary: GenerativeModel,
+        val visionFallback: GenerativeModel,
     )
 
     private var cachedModels: ModelPair? = null
@@ -90,6 +101,8 @@ class DenChatAiService {
             personaKey = key,
             primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction),
             fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction),
+            visionPrimary = createModel(VISION_PRIMARY_MODEL, ThinkingLevel.LOW, instruction),
+            visionFallback = createModel(VISION_FALLBACK_MODEL, ThinkingLevel.MINIMAL, instruction),
         )
         cachedModels = created
         return created
@@ -110,16 +123,48 @@ class DenChatAiService {
         return false
     }
 
+    private fun isAppCheckError(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }
+            .any { cause ->
+                val msg = cause.message.orEmpty().lowercase()
+                "app check" in msg || "appcheck" in msg
+            }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
+        block: suspend (GenerativeModel) -> T,
+    ): T {
+        return try {
+            runPrimaryThenFallback(primary, fallback, primaryTimeoutMs, fallbackTimeoutMs, block)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isAppCheckError(e)) throw e
+            Log.w(TAG, "App Check token error; forcing token refresh and retrying once", e)
+            runCatching {
+                configureAppCheck(FirebaseApp.getInstance().applicationContext, null)
+            }
+            refreshAppCheckToken(forceRefresh = true)
+            delay(350L)
+            runPrimaryThenFallback(primary, fallback, primaryTimeoutMs, fallbackTimeoutMs, block)
+        }
+    }
+
+    private suspend fun <T> runPrimaryThenFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        primaryTimeoutMs: Long,
+        fallbackTimeoutMs: Long,
         block: suspend (GenerativeModel) -> T,
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -128,13 +173,21 @@ class DenChatAiService {
             }
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(fallbackTimeoutMs) { block(fallback) }
     }
+
+    private fun emojiDirectiveText(senderHasEmoji: Boolean, sampleEmojis: String): String =
+        if (senderHasEmoji) {
+            "EMOJI RULE: Mtumaji AMETUMIA emoji ($sampleEmojis). Tumia emoji 1 hadi 2 zinazoendana kiasili na hisia za mazungumzo."
+        } else {
+            "EMOJI RULE: Mtumaji HAJATUMIA emoji yoyote kwenye ujumbe huu. USIWEKE emoji yoyote kwenye jibu lako (andika maandishi matupu tu)."
+        }
 
     suspend fun sendMessageStream(
         profile: UserProfile,
         historyMessages: List<ChatMessage>,
         userMessage: String,
+        mediaBitmap: Bitmap? = null,
         onStreamChunk: (String) -> Unit,
     ): String {
         val models = getModelsForProfile(profile)
@@ -146,18 +199,51 @@ class DenChatAiService {
                 content(role) { text(msg.text) }
             }
 
-        return runWithFallback(models.primary, models.fallback) { model ->
+        val senderHasEmoji = EmojiMirrorHelper.hasUserTypedEmoji(userMessage)
+        val emojiSample = EmojiMirrorHelper.extractEmojis(userMessage)
+        val emojiDirective = emojiDirectiveText(senderHasEmoji, emojiSample)
+
+        val outgoingContent = content("user") {
+            if (mediaBitmap != null) {
+                image(mediaBitmap)
+            }
+            val bodyPrompt = buildString {
+                if (mediaBitmap != null) {
+                    appendLine("Mtumiaji ametuma STICKER au PICHA hii. Ifungue, itafsiri kulingana na maudhui yake (sura, vitendo, hisia, au maandishi yaliyoandikwa juu yake), na ujibu kiasili kulingana na muhusika wako.")
+                    if (userMessage.isNotBlank()) {
+                        appendLine("Ujumbe wa ziada kutoka kwa mtumiaji: $userMessage")
+                    }
+                } else {
+                    appendLine(userMessage)
+                }
+                append("[$emojiDirective]")
+            }.trim()
+            text(bodyPrompt)
+        }
+
+        val primary = if (mediaBitmap != null) models.visionPrimary else models.primary
+        val fallback = if (mediaBitmap != null) models.visionFallback else models.fallback
+        val pTimeout = if (mediaBitmap != null) VISION_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val fTimeout = if (mediaBitmap != null) VISION_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+
+        val rawReply = runWithFallback(primary, fallback, pTimeout, fTimeout) { model ->
             val chat = model.startChat(history = recentHistory)
             val accumulatedText = StringBuilder()
-            chat.sendMessageStream(userMessage).collect { chunk ->
+            chat.sendMessageStream(outgoingContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulatedText.append(delta)
-                    onStreamChunk(accumulatedText.toString())
+                    onStreamChunk(
+                        EmojiMirrorHelper.enforceEmojiMirror(
+                            reply = accumulatedText.toString(),
+                            allowEmojis = senderHasEmoji,
+                        )
+                    )
                 }
             }
-            accumulatedText.toString().trim()
+            accumulatedText.toString()
         }
+        return EmojiMirrorHelper.enforceEmojiMirror(rawReply, allowEmojis = senderHasEmoji)
     }
 
     private fun buildAutoReplyInstruction(
@@ -166,6 +252,10 @@ class DenChatAiService {
         senderName: String,
         extraRule: String,
         timeContext: LocalTimeContext,
+        senderHasEmoji: Boolean,
+        sampleEmojis: String,
+        hasVisualStickerOrMedia: Boolean,
+        isStickerHintOnly: Boolean,
     ): String {
         val ownerName = profile.displayName.ifBlank { "Mimi" }
         val ownerGenderHint = when (profile.resolvedUserGender()) {
@@ -187,6 +277,26 @@ class DenChatAiService {
         val customNote = profile.customPersonaNote.trim()
         val extra = extraRule.trim()
 
+        val stickerDirective = when {
+            hasVisualStickerOrMedia -> """
+                TAFSIRI YA STICKER / PICHA (MUHIMU):
+                - Umepewa picha halisi ya Sticker au Picha aliyotuma "$senderName".
+                - Iangalie kwa makini: tazama sura, vitendo, meme, hisia (furaha, kicheko, hasira, mahaba, utani, kejeli, shukrani) au maandishi yaliyoandikwa ndani ya sticker hiyo.
+                - Jibu moja kwa moja kulingana na maudhui halisi ya sticker hiyo na mtiririko wa story yenu ya awali! Usiandike "naona umetuma sticker" kama roboti — itikia ujumbe wa sticker yenyewe kama binadamu halisi.
+            """.trimIndent()
+            isStickerHintOnly -> """
+                TAARIFA YA STICKER:
+                - "$senderName" ametuma sticker/media bila maelezo mengi. Itikia kwa uchangamfu kulingana na mazungumzo yenu yaliyopita kama mtu anayepiga story kawaida.
+            """.trimIndent()
+            else -> ""
+        }
+
+        val emojiRuleLine = if (senderHasEmoji) {
+            "8. EMOJI: Mwenzako AMETUMIA emoji ($sampleEmojis) kwenye meseji hii, hivyo weka emoji 1 hadi 2 zinazoendana na jibu lako."
+        } else {
+            "8. EMOJI: Mwenzako HAJATUMIA emoji kwenye meseji hii. USIWEKE emoji yoyote kabisa kwenye jibu lako."
+        }
+
         return """
             Unafanya kazi kama $ownerName ukichat moja kwa moja kwenye $channelLabel na "$senderName".
             $ownerGenderHint
@@ -194,6 +304,8 @@ class DenChatAiService {
             MUDA HALISI SASA HIVI KWENYE SIMU YAKO:
             - ${timeContext.summaryLine}
             - Tumia uelewa wa muda huu kiasili kama binadamu (mfano: usiseme "usiku mwema" mchana, au "habari za asubuhi" jioni; jibu kulingana na hali halisi ya ${timeContext.periodSw.lowercase()}, lakini usilazimishe kutaja saa kila meseji kama hakuna ulazima).
+
+            $stickerDirective
 
             MUHIMU SANA (Zingatia kanuni hizi):
             1. USIITE watu "kaka", "dada", au "ndugu" ovyo isipokuwa mazungumzo yenyewe yameanza hivyo au unamjua wazi. Kwa kawaida tumia jina lake ("$senderName") au ongea naye moja kwa moja bila majina ya heshima yasiyoendana na muktadha.
@@ -203,6 +315,7 @@ class DenChatAiService {
             5. Mtindo: $toneHint
             6. Lugha: $langHint
             7. Andika jibu fupi la kawaida la chat (sentensi 1 hadi 3), moja kwa moja bila alama za nukuu.
+            $emojiRuleLine
             ${if (customNote.isNotEmpty()) "Wasifu wako wa ziada: $customNote" else ""}
             ${if (extra.isNotEmpty()) "Maagizo maalum ya sasa: $extra" else ""}
         """.trimIndent()
@@ -215,19 +328,33 @@ class DenChatAiService {
         conversationHistory: List<Pair<Boolean, String>>,
         latestIncomingMessage: String,
         extraRule: String,
+        mediaBitmap: Bitmap? = null,
+        isStickerOrMedia: Boolean = false,
     ): String {
         val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
+        val senderHasEmoji = EmojiMirrorHelper.hasUserTypedEmoji(latestIncomingMessage)
+        val sampleEmojis = EmojiMirrorHelper.extractEmojis(latestIncomingMessage)
+
         val instruction = buildAutoReplyInstruction(
             profile = profile,
             channelLabel = channelLabel,
             senderName = senderName,
             extraRule = extraRule,
             timeContext = timeContext,
+            senderHasEmoji = senderHasEmoji,
+            sampleEmojis = sampleEmojis,
+            hasVisualStickerOrMedia = mediaBitmap != null,
+            isStickerHintOnly = isStickerOrMedia && mediaBitmap == null,
         )
-        val primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction)
-        val fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction)
 
-        // Build multi-turn history: "user" = messages from contact, "model" = messages typed by user/AI
+        val primaryModelName = if (mediaBitmap != null) VISION_PRIMARY_MODEL else PRIMARY_MODEL
+        val primaryThinking = if (mediaBitmap != null) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
+        val fallbackModelName = if (mediaBitmap != null) VISION_FALLBACK_MODEL else FALLBACK_MODEL
+        val fallbackThinking = if (mediaBitmap != null) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+
+        val primary = createModel(primaryModelName, primaryThinking, instruction)
+        val fallback = createModel(fallbackModelName, fallbackThinking, instruction)
+
         val historyContents: List<Content> = conversationHistory
             .takeLast(14)
             .filter { it.second.isNotBlank() }
@@ -236,10 +363,28 @@ class DenChatAiService {
                 content(role) { text(text) }
             }
 
-        return runWithFallback(primary, fallback) { model ->
+        val incomingContent = content("user") {
+            if (mediaBitmap != null) {
+                image(mediaBitmap)
+            }
+            val promptText = when {
+                mediaBitmap != null && EmojiMirrorHelper.isStickerPlaceholderText(latestIncomingMessage) ->
+                    "Nimetuma sticker hii (angalia picha). Jibu kutokana na maudhui yake."
+                mediaBitmap != null ->
+                    "Nimetuma picha/sticker hii pamoja na ujumbe: $latestIncomingMessage"
+                else ->
+                    latestIncomingMessage
+            }
+            text(promptText)
+        }
+
+        val pTimeout = if (mediaBitmap != null) VISION_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val fTimeout = if (mediaBitmap != null) VISION_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+
+        val rawReply = runWithFallback(primary, fallback, pTimeout, fTimeout) { model ->
             val chat = model.startChat(history = historyContents)
             val buffer = StringBuilder()
-            chat.sendMessageStream(latestIncomingMessage).collect { chunk ->
+            chat.sendMessageStream(incomingContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -247,5 +392,7 @@ class DenChatAiService {
             }
             buffer.toString().trim().removeSurrounding("\"")
         }
+
+        return EmojiMirrorHelper.enforceEmojiMirror(rawReply, allowEmojis = senderHasEmoji)
     }
 }

@@ -246,9 +246,19 @@ class DenChatViewModel(
         }
     }
 
-    fun sendChatMessage(rawText: String, activeProfile: UserProfile) {
+    fun sendChatMessage(
+        rawText: String,
+        activeProfile: UserProfile,
+        mediaBitmap: android.graphics.Bitmap? = null,
+    ) {
         val text = rawText.trim()
-        if (text.isBlank() || _isAiGenerating.value) return
+        if ((text.isBlank() && mediaBitmap == null) || _isAiGenerating.value) return
+
+        val savedUserText = when {
+            mediaBitmap != null && text.isBlank() -> "[Sticker / Picha imetumwa]"
+            mediaBitmap != null -> "[Sticker / Picha] $text"
+            else -> text
+        }
 
         viewModelScope.launch {
             _aiError.value = null
@@ -261,7 +271,7 @@ class DenChatViewModel(
                 repository.saveChatMessage(
                     userId = currentUserId,
                     sender = MessageSender.USER,
-                    text = text,
+                    text = savedUserText,
                     userGender = activeProfile.resolvedUserGender(),
                     aiCompanionGender = activeProfile.resolvedAiGender(),
                 )
@@ -272,6 +282,7 @@ class DenChatViewModel(
                     profile = activeProfile,
                     historyMessages = existingMessages,
                     userMessage = text,
+                    mediaBitmap = mediaBitmap,
                     onStreamChunk = { partial ->
                         _streamingReplyText.value = partial
                     }

@@ -63,6 +63,7 @@ object AutoReplyPreferences {
     private const val KEY_PROFILE_NOTE = "cached_profile_note"
 
     private const val KEY_LOGS_JSON = "reply_logs_json"
+    private const val KEY_SHARE_DOWNLOAD_URL = "share_download_url"
     private const val MAX_LOGS = 25
     private const val MAX_THREAD_MESSAGES = 16
 
@@ -166,6 +167,15 @@ object AutoReplyPreferences {
                 ?: AppLanguage.MIX.name,
             customPersonaNote = p.getString(KEY_PROFILE_NOTE, "").orEmpty(),
         )
+    }
+
+    fun getShareDownloadUrl(context: Context): String =
+        prefs(context).getString(KEY_SHARE_DOWNLOAD_URL, "").orEmpty()
+
+    fun saveShareDownloadUrl(context: Context, url: String) {
+        prefs(context).edit()
+            .putString(KEY_SHARE_DOWNLOAD_URL, url.trim())
+            .apply()
     }
 
     fun loadThread(context: Context, threadKey: String): List<ThreadMessage> {

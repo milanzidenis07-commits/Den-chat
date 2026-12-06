@@ -3,6 +3,10 @@ package com.example.autoreply
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
@@ -10,8 +14,11 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.os.BundleCompat
 import com.example.data.DenChatAiService
+import com.example.data.EmojiMirrorHelper
 import com.example.security.configureAppCheck
+import com.example.security.refreshAppCheckToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,13 +26,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 class DenChatNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "DenChatAutoReply"
+        private const val MAX_MEDIA_DIMENSION_PX = 512
         private val SELF_LABEL_SET = setOf("you", "me", "wewe", "mimi")
     }
+
+    private data class ExtractedMessage(
+        val threadMessage: ThreadMessage,
+        val mediaUri: Uri? = null,
+        val mediaMimeType: String? = null,
+    )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val aiService by lazy { DenChatAiService() }
@@ -35,6 +51,9 @@ class DenChatNotificationListenerService : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         configureAppCheck(this, null)
+        serviceScope.launch {
+            refreshAppCheckToken(forceRefresh = false)
+        }
     }
 
     override fun onDestroy() {
@@ -72,8 +91,11 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)
             )?.toString()?.trim().orEmpty()
 
-        if (sender.isBlank() || fallbackText.isBlank()) return
-        if (isSystemSummaryText(sender, fallbackText)) return
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        val hasStyleMedia = style?.messages?.any { it.dataUri != null } == true
+
+        if (sender.isBlank() || (fallbackText.isBlank() && !hasStyleMedia)) return
+        if (fallbackText.isNotBlank() && isSystemSummaryText(sender, fallbackText)) return
 
         val isGroupConversation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
@@ -87,10 +109,10 @@ class DenChatNotificationListenerService : NotificationListenerService() {
 
         val threadKey = "${sbn.packageName}|$sender"
         val extractedFromNotif = extractThreadMessagesFromNotification(
-            notification = notification,
+            style = style,
             extras = extras,
             contactSender = sender,
-            fallbackText = fallbackText,
+            fallbackText = fallbackText.ifBlank { "[Sticker / Picha]" },
             postTime = sbn.postTime,
         )
 
@@ -98,23 +120,25 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         val mergedThread = AutoReplyPreferences.mergeThreadMessages(
             context = this,
             threadKey = threadKey,
-            incomingMessages = extractedFromNotif,
+            incomingMessages = extractedFromNotif.map { it.threadMessage },
         )
 
         // If the newest message in the notification was sent by the user himself, never auto-reply to self!
         val latestExtracted = extractedFromNotif.lastOrNull()
-        if (latestExtracted != null && latestExtracted.isFromMe) {
+        if (latestExtracted != null && latestExtracted.threadMessage.isFromMe) {
             return
         }
 
-        val messageText = latestExtracted?.text ?: fallbackText
+        val messageText = latestExtracted?.threadMessage?.text
+            ?: fallbackText.ifBlank { "[Sticker / Picha]" }
 
         val replyAction = findReplyAction(notification) ?: return
         val remoteInputs = replyAction.remoteInputs ?: return
         if (remoteInputs.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        val fingerprint = "$threadKey|$messageText|${sbn.postTime}"
+        val mediaUriKey = latestExtracted?.mediaUri?.toString().orEmpty()
+        val fingerprint = "$threadKey|$messageText|$mediaUriKey|${sbn.postTime}"
         if (processedMessageFingerprints.putIfAbsent(fingerprint, now) != null) return
         if (processedMessageFingerprints.size > 150) {
             val cutoff = now - 5 * 60_000L
@@ -129,6 +153,21 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         lastReplyBySender[threadKey] = now
 
         val profile = AutoReplyPreferences.loadActiveProfile(this)
+        val isStickerOrMedia = latestExtracted?.mediaUri != null ||
+            EmojiMirrorHelper.isStickerPlaceholderText(messageText)
+
+        // Extract picture/sticker Bitmap synchronously while notification is active
+        val mediaBitmap = extractNotificationMediaBitmap(
+            extras = extras,
+            mediaUri = latestExtracted?.mediaUri,
+            mediaMimeType = latestExtracted?.mediaMimeType,
+        )
+
+        val logIncomingLabel = if (mediaBitmap != null && EmojiMirrorHelper.isStickerPlaceholderText(messageText)) {
+            "💟 Sticker (ilifunguliwa)"
+        } else {
+            messageText
+        }
 
         // Pass preceding turns as conversation history so Gemini continues the exact story
         val historyTurns: List<Pair<Boolean, String>> = mergedThread
@@ -150,6 +189,8 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                     conversationHistory = historyTurns,
                     latestIncomingMessage = messageText,
                     extraRule = settings.customRule,
+                    mediaBitmap = mediaBitmap,
+                    isStickerOrMedia = isStickerOrMedia,
                 )
                 if (aiReply.isBlank()) {
                     AutoReplyPreferences.appendLog(
@@ -158,7 +199,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                             id = UUID.randomUUID().toString(),
                             channel = channelLabel,
                             sender = sender,
-                            incomingText = messageText,
+                            incomingText = logIncomingLabel,
                             replyText = "",
                             success = false,
                             errorNote = "AI hakurudisha jibu.",
@@ -191,7 +232,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                         id = UUID.randomUUID().toString(),
                         channel = channelLabel,
                         sender = sender,
-                        incomingText = messageText,
+                        incomingText = logIncomingLabel,
                         replyText = aiReply,
                         success = true,
                     )
@@ -204,7 +245,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                         id = UUID.randomUUID().toString(),
                         channel = channelLabel,
                         sender = sender,
-                        incomingText = messageText,
+                        incomingText = logIncomingLabel,
                         replyText = "",
                         success = false,
                         errorNote = e.localizedMessage ?: "Imeshindikana kutuma jibu.",
@@ -214,17 +255,71 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun extractNotificationMediaBitmap(
+        extras: Bundle,
+        mediaUri: Uri?,
+        mediaMimeType: String?,
+    ): Bitmap? {
+        if (mediaUri != null && (mediaMimeType == null || mediaMimeType.startsWith("image/"))) {
+            decodeScaledBitmapFromUri(mediaUri)?.let { return it }
+        }
+        val extraPicture = BundleCompat.getParcelable(extras, Notification.EXTRA_PICTURE, Bitmap::class.java)
+        if (extraPicture != null) {
+            return scaleDownBitmap(extraPicture)
+        }
+        return null
+    }
+
+    private fun decodeScaledBitmapFromUri(uri: Uri): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    val longest = max(width, height)
+                    if (longest > MAX_MEDIA_DIMENSION_PX) {
+                        val scale = MAX_MEDIA_DIMENSION_PX.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (width * scale).roundToInt().coerceAtLeast(1),
+                            (height * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+            } else {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { scaleDownBitmap(it) }
+                }
+            }
+        } catch (se: SecurityException) {
+            Log.w(TAG, "No URI permission to open notification sticker/media: $uri", se)
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to decode notification sticker/media URI: $uri", e)
+            null
+        }
+    }
+
+    private fun scaleDownBitmap(bitmap: Bitmap): Bitmap {
+        val longest = max(bitmap.width, bitmap.height)
+        if (longest <= MAX_MEDIA_DIMENSION_PX) return bitmap
+        val scale = MAX_MEDIA_DIMENSION_PX.toFloat() / longest.toFloat()
+        val w = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    }
+
     private fun extractThreadMessagesFromNotification(
-        notification: Notification,
+        style: NotificationCompat.MessagingStyle?,
         extras: Bundle,
         contactSender: String,
         fallbackText: String,
         postTime: Long,
-    ): List<ThreadMessage> {
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+    ): List<ExtractedMessage> {
         if (style != null) {
             val allStyled = (style.historicMessages + style.messages)
-                .filter { !it.text.isNullOrBlank() }
+                .filter { !it.text.isNullOrBlank() || it.dataUri != null }
                 .sortedBy { it.timestamp }
 
             if (allStyled.isNotEmpty()) {
@@ -234,7 +329,12 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                     p != null && !isSelfPerson(p, selfUser)
                 }
                 return allStyled.mapNotNull { msg ->
-                    val body = msg.text?.toString()?.trim().orEmpty()
+                    val rawText = msg.text?.toString()?.trim().orEmpty()
+                    val body = when {
+                        rawText.isNotEmpty() -> rawText
+                        msg.dataUri != null -> "[Sticker / Picha]"
+                        else -> ""
+                    }
                     if (body.isBlank() || isSystemSummaryText(contactSender, body)) {
                         return@mapNotNull null
                     }
@@ -244,10 +344,14 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                         hasAnyRemotePerson -> true // Android MessagingStyle uses null Person for local user
                         else -> false
                     }
-                    ThreadMessage(
-                        isFromMe = isFromMe,
-                        text = body,
-                        timestampMs = if (msg.timestamp > 0L) msg.timestamp else postTime,
+                    ExtractedMessage(
+                        threadMessage = ThreadMessage(
+                            isFromMe = isFromMe,
+                            text = body,
+                            timestampMs = if (msg.timestamp > 0L) msg.timestamp else postTime,
+                        ),
+                        mediaUri = msg.dataUri,
+                        mediaMimeType = msg.dataMimeType,
                     )
                 }
             }
@@ -267,16 +371,20 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                     val body = rawLine.substring(colonIdx + 1).trim()
                     if (body.isBlank()) return@mapIndexedNotNull null
                     val isFromMe = prefix.lowercase() in SELF_LABEL_SET
-                    ThreadMessage(
-                        isFromMe = isFromMe,
-                        text = body,
-                        timestampMs = postTime - ((textLines.size - 1 - idx) * 100L),
+                    ExtractedMessage(
+                        threadMessage = ThreadMessage(
+                            isFromMe = isFromMe,
+                            text = body,
+                            timestampMs = postTime - ((textLines.size - 1 - idx) * 100L),
+                        )
                     )
                 } else {
-                    ThreadMessage(
-                        isFromMe = false,
-                        text = rawLine,
-                        timestampMs = postTime - ((textLines.size - 1 - idx) * 100L),
+                    ExtractedMessage(
+                        threadMessage = ThreadMessage(
+                            isFromMe = false,
+                            text = rawLine,
+                            timestampMs = postTime - ((textLines.size - 1 - idx) * 100L),
+                        )
                     )
                 }
             }
@@ -284,10 +392,12 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         }
 
         return listOf(
-            ThreadMessage(
-                isFromMe = false,
-                text = fallbackText,
-                timestampMs = postTime,
+            ExtractedMessage(
+                threadMessage = ThreadMessage(
+                    isFromMe = false,
+                    text = fallbackText,
+                    timestampMs = postTime,
+                )
             )
         )
     }

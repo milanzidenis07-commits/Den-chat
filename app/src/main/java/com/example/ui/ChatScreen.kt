@@ -1,7 +1,17 @@
 package com.example.ui
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +37,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Tune
@@ -49,10 +61,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,8 +82,13 @@ import com.example.data.MessageSender
 import com.example.data.UserProfile
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.genderAccentColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun ChatScreen(
@@ -81,9 +102,27 @@ fun ChatScreen(
     val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var draftText by remember { mutableStateOf("") }
+    var selectedStickerBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    decodeChatStickerBitmap(context, uri)
+                }
+                if (decoded != null) {
+                    selectedStickerBitmap = decoded
+                }
+            }
+        }
+    }
 
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
 
@@ -304,88 +343,183 @@ fun ChatScreen(
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { draftText = it },
-                    placeholder = {
-                        Text(
-                            text = when (profile.resolvedUserGender()) {
-                                GenderOption.MALE -> "Andika ujumbe hapa, ${profile.displayName.ifBlank { "Kaka" }}..."
-                                GenderOption.FEMALE -> "Andika ujumbe hapa, ${profile.displayName.ifBlank { "Dada" }}..."
-                                GenderOption.NEUTRAL -> "Andika ujumbe kwa DEN CHAT..."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    maxLines = 4,
-                    shape = MaterialTheme.shapes.large,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (draftText.isNotBlank() && !isAiGenerating) {
-                                val toSend = draftText
-                                draftText = ""
-                                viewModel.sendChatMessage(toSend, profile)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(visible = selectedStickerBitmap != null) {
+                    selectedStickerBitmap?.let { bmp ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Sticker iliyochaguliwa",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(MaterialTheme.shapes.medium),
+                            )
+                            Text(
+                                text = "Sticker/Picha iko tayari kutafsiriwa na DEN AI.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { selectedStickerBitmap = null }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Ondoa sticker",
+                                )
                             }
                         }
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input"),
-                )
+                    }
+                }
 
-                Surface(
-                    onClick = {
-                        if (draftText.isNotBlank() && !isAiGenerating) {
-                            val toSend = draftText
-                            draftText = ""
-                            viewModel.sendChatMessage(toSend, profile)
-                        }
-                    },
-                    enabled = draftText.isNotBlank() && !isAiGenerating,
-                    shape = CircleShape,
-                    color = if (draftText.isNotBlank() && !isAiGenerating) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
+                Row(
                     modifier = Modifier
-                        .size(52.dp)
-                        .testTag("send_message_button"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isAiGenerating) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
+                    IconButton(
+                        onClick = {
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = stringResource(id = R.string.cd_send_message),
-                                tint = if (draftText.isNotBlank()) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        enabled = !isAiGenerating,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("pick_sticker_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = stringResource(id = R.string.cd_pick_sticker),
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it },
+                        placeholder = {
+                            Text(
+                                text = when {
+                                    selectedStickerBitmap != null -> "Andika maelezo au tuma sticker..."
+                                    profile.resolvedUserGender() == GenderOption.MALE -> "Andika ujumbe hapa, ${profile.displayName.ifBlank { "Kaka" }}..."
+                                    profile.resolvedUserGender() == GenderOption.FEMALE -> "Andika ujumbe hapa, ${profile.displayName.ifBlank { "Dada" }}..."
+                                    else -> "Andika ujumbe kwa DEN CHAT..."
                                 },
+                                style = MaterialTheme.typography.bodyMedium,
                             )
+                        },
+                        maxLines = 4,
+                        shape = MaterialTheme.shapes.large,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if ((draftText.isNotBlank() || selectedStickerBitmap != null) && !isAiGenerating) {
+                                    val toSend = draftText
+                                    val bitmapToSend = selectedStickerBitmap
+                                    draftText = ""
+                                    selectedStickerBitmap = null
+                                    viewModel.sendChatMessage(toSend, profile, bitmapToSend)
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input"),
+                    )
+
+                    val canSend = (draftText.isNotBlank() || selectedStickerBitmap != null) && !isAiGenerating
+                    Surface(
+                        onClick = {
+                            if (canSend) {
+                                val toSend = draftText
+                                val bitmapToSend = selectedStickerBitmap
+                                draftText = ""
+                                selectedStickerBitmap = null
+                                viewModel.sendChatMessage(toSend, profile, bitmapToSend)
+                            }
+                        },
+                        enabled = canSend,
+                        shape = CircleShape,
+                        color = if (canSend) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .testTag("send_message_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isAiGenerating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = stringResource(id = R.string.cd_send_message),
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun decodeChatStickerBitmap(context: Context, uri: Uri): Bitmap? {
+    val maxPx = 512
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = max(info.size.width, info.size.height)
+                if (longest > maxPx) {
+                    val scale = maxPx.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                        (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
+                val longest = max(bmp.width, bmp.height)
+                if (longest <= maxPx) bmp else {
+                    val scale = maxPx.toFloat() / longest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).roundToInt().coerceAtLeast(1),
+                        (bmp.height * scale).roundToInt().coerceAtLeast(1),
+                        true,
+                    )
+                }
+            }
+        }
+    } catch (_: Exception) {
+        null
     }
 }
 

@@ -21,6 +21,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -30,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.autoreply.AutoReplyPreferences
 import com.example.data.AiTone
 import com.example.data.AppLanguage
 import com.example.data.GenderOption
@@ -74,6 +78,9 @@ fun InviteCodesScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
+    var downloadLinkInput by remember {
+        mutableStateOf(AutoReplyPreferences.getShareDownloadUrl(context))
+    }
     var recipientLabel by remember { mutableStateOf("") }
     var customCode by remember { mutableStateOf("") }
     var targetGender by remember { mutableStateOf(GenderOption.FEMALE) }
@@ -97,14 +104,114 @@ fun InviteCodesScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Tengeneza Code ya Mwaliko",
+                    text = "Link ya Kupakua & Code za Mwaliko",
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Text(
-                    text = "Unda code yenye muhusika (mfano Mwanamke au Mwanaume) kisha umtumie mtu aweze kui-apply kwenye simu yake.",
+                    text = "Tuma link ya kupakua DEN CHAT (Android) pamoja na code yako maalum — hakuna atakayeweza kuitumia bila kuingiza code uliyompa.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                // Public Download Link Card (Owner only)
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                            )
+                            Text(
+                                text = "Link ya Kupakua App (Android APK)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = "Weka link ya DEN-CHAT.apk (mfano: https://github.com/USERNAME/REPO/releases/latest/download/DEN-CHAT.apk au Google Drive) ili iambatanishwe moja kwa moja ukiwa-share Code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = downloadLinkInput,
+                            onValueChange = { downloadLinkInput = it },
+                            label = { Text("Link ya APK ya Kupakua") },
+                            placeholder = { Text("https://github.com/.../releases/latest/download/DEN-CHAT.apk") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Link, contentDescription = null)
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("download_link_input"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    AutoReplyPreferences.saveShareDownloadUrl(context, downloadLinkInput)
+                                    onCodeCopied("Link ya kupakua imehifadhiwa!")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_download_link_button"),
+                            ) {
+                                Text("Hifadhi Link")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cleanUrl = downloadLinkInput.trim()
+                                    if (cleanUrl.isBlank()) {
+                                        onCodeCopied("Weka link yako ya GitHub Releases au Google Drive kwanza.")
+                                    } else {
+                                        AutoReplyPreferences.saveShareDownloadUrl(context, cleanUrl)
+                                        clipboard.setText(AnnotatedString(cleanUrl))
+                                        onCodeCopied("Link imenakiliwa!")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_download_link_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nakili Link")
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text(
+                                text = "Kumbuka: Toleo hili ni Android (.apk) pekee. Simu za iPhone (iOS) haziwezi kusakinisha .apk na zinahitaji toleo tofauti la iOS/App Store au Web.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
 
                 Card(
                     shape = MaterialTheme.shapes.large,
@@ -269,14 +376,22 @@ fun InviteCodesScreen(
                                 onCodeCopied("Code '${invite.code}' imenakiliwa!")
                             },
                             onShare = {
+                                val savedLink = downloadLinkInput.trim().ifBlank {
+                                    AutoReplyPreferences.getShareDownloadUrl(context)
+                                }
+                                val linkLine = if (savedLink.isNotBlank()) {
+                                    "\n\nPakua DEN CHAT (Android): $savedLink"
+                                } else {
+                                    ""
+                                }
                                 val shareMessage =
-                                    "Karibu DEN CHAT! Tumia code hii kwenye simu yako kuwasha AI inayojibu kulingana na muhusika (${invite.resolvedTargetGender().swLabel}): ${invite.code}"
+                                    "Karibu DEN CHAT!${linkLine}\n\nCode yako ya kuwasha app (${invite.resolvedTargetGender().swLabel}): ${invite.code}\n(Baada ya kufungua na ku-Sign in, weka code hii ndipo app itafunguka.)"
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     action = Intent.ACTION_SEND
                                     putExtra(Intent.EXTRA_TEXT, shareMessage)
                                     type = "text/plain"
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Tuma Code ya DEN CHAT"))
+                                context.startActivity(Intent.createChooser(sendIntent, "Tuma Link na Code ya DEN CHAT"))
                             },
                             onToggleStatus = { viewModel.toggleInviteStatus(invite) },
                             modifier = Modifier
