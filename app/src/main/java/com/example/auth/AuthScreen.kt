@@ -32,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 
+import kotlinx.coroutines.Job
+
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
@@ -68,9 +71,10 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        attemptAutoSignIn(
+        autoSignInJob = attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = onAuthSuccess,
@@ -218,6 +222,7 @@ fun AuthScreen(
 
             Button(
                 onClick = {
+                    autoSignInJob?.cancel()
                     errorMessage = null
                     isLoading = true
                     onGoogleSignInClicked(
@@ -232,9 +237,14 @@ fun AuthScreen(
                             errorMessage = msg
                         },
                         scope = scope,
-                        onAuthCancelled = {
+                        onAuthCancelled = { detail ->
                             isLoading = false
-                            errorMessage = "Kuingia kumesitishwa baada ya kuchagua akaunti. Kama umejenga APK kupitia GitHub, hakikisha secret ya DEBUG_KEYSTORE_BASE64 imewekwa au jaribu tena."
+                            errorMessage = buildString {
+                                append("Kuingia kumesitishwa baada ya kuchagua akaunti. Jaribu tena au tumia kitufe cha Njia Mbadala (Browser) hapo chini.")
+                                if (detail.isNotBlank()) {
+                                    append("\n($detail)")
+                                }
+                            }
                         },
                     )
                 },
@@ -264,6 +274,39 @@ fun AuthScreen(
                     Text(
                         text = stringResource(id = R.string.sign_in_with_google),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+
+            if (errorMessage != null) {
+                OutlinedButton(
+                    onClick = {
+                        autoSignInJob?.cancel()
+                        errorMessage = null
+                        isLoading = true
+                        onGoogleWebSignInClicked(
+                            context = context,
+                            onAuthSuccess = {
+                                isLoading = false
+                                onAuthSuccess()
+                            },
+                            onAuthError = { msg ->
+                                isLoading = false
+                                errorMessage = msg
+                            },
+                            scope = scope,
+                        )
+                    },
+                    enabled = !isLoading,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("google_web_sign_in_button"),
+                ) {
+                    Text(
+                        text = "Ingia kwa Google (Njia ya Browser)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     )
                 }
             }
