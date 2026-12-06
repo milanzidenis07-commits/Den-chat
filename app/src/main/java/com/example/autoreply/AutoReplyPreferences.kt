@@ -24,8 +24,14 @@ data class AutoReplySettings(
     val whatsappEnabled: Boolean = true,
     val smsEnabled: Boolean = true,
     val ignoreGroups: Boolean = true,
-    val cooldownSeconds: Int = 15,
+    val cooldownSeconds: Int = 5,
     val customRule: String = "",
+)
+
+data class ThreadMessage(
+    val isFromMe: Boolean,
+    val text: String,
+    val timestampMs: Long,
 )
 
 data class AutoReplyLogEntry(
@@ -41,6 +47,7 @@ data class AutoReplyLogEntry(
 
 object AutoReplyPreferences {
     private const val PREFS_NAME = "denchat_autoreply_prefs"
+    private const val THREAD_PREFS_NAME = "denchat_autoreply_threads"
     private const val KEY_MASTER = "master_enabled"
     private const val KEY_WHATSAPP = "whatsapp_enabled"
     private const val KEY_SMS = "sms_enabled"
@@ -57,6 +64,7 @@ object AutoReplyPreferences {
 
     private const val KEY_LOGS_JSON = "reply_logs_json"
     private const val MAX_LOGS = 25
+    private const val MAX_THREAD_MESSAGES = 16
 
     val WHATSAPP_PACKAGES = setOf(
         "com.whatsapp",
@@ -82,6 +90,9 @@ object AutoReplyPreferences {
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun threadPrefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(THREAD_PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun ensureInitialized(context: Context) {
         if (!initialized) {
@@ -112,7 +123,7 @@ object AutoReplyPreferences {
             whatsappEnabled = p.getBoolean(KEY_WHATSAPP, true),
             smsEnabled = p.getBoolean(KEY_SMS, true),
             ignoreGroups = p.getBoolean(KEY_IGNORE_GROUPS, true),
-            cooldownSeconds = p.getInt(KEY_COOLDOWN_SEC, 15).coerceIn(5, 120),
+            cooldownSeconds = p.getInt(KEY_COOLDOWN_SEC, 5).coerceIn(3, 120),
             customRule = p.getString(KEY_CUSTOM_RULE, "").orEmpty(),
         )
     }
@@ -125,7 +136,7 @@ object AutoReplyPreferences {
             .putBoolean(KEY_WHATSAPP, next.whatsappEnabled)
             .putBoolean(KEY_SMS, next.smsEnabled)
             .putBoolean(KEY_IGNORE_GROUPS, next.ignoreGroups)
-            .putInt(KEY_COOLDOWN_SEC, next.cooldownSeconds.coerceIn(5, 120))
+            .putInt(KEY_COOLDOWN_SEC, next.cooldownSeconds.coerceIn(3, 120))
             .putString(KEY_CUSTOM_RULE, next.customRule)
             .apply()
         _settingsFlow.value = next
@@ -155,6 +166,83 @@ object AutoReplyPreferences {
                 ?: AppLanguage.MIX.name,
             customPersonaNote = p.getString(KEY_PROFILE_NOTE, "").orEmpty(),
         )
+    }
+
+    fun loadThread(context: Context, threadKey: String): List<ThreadMessage> {
+        val raw = threadPrefs(context).getString(threadKey, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val text = obj.optString("text").trim()
+                    if (text.isNotEmpty()) {
+                        add(
+                            ThreadMessage(
+                                isFromMe = obj.optBoolean("isFromMe", false),
+                                text = text,
+                                timestampMs = obj.optLong("timestampMs", 0L),
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    fun mergeThreadMessages(
+        context: Context,
+        threadKey: String,
+        incomingMessages: List<ThreadMessage>,
+    ): List<ThreadMessage> {
+        val existing = loadThread(context, threadKey)
+        val merged = existing.toMutableList()
+        for (item in incomingMessages) {
+            val cleanText = item.text.trim()
+            if (cleanText.isBlank()) continue
+            val isDup = merged.any { prev ->
+                prev.text == cleanText &&
+                    (prev.timestampMs == item.timestampMs || kotlin.math.abs(prev.timestampMs - item.timestampMs) < 10_000L)
+            }
+            if (!isDup) {
+                merged.add(item.copy(text = cleanText))
+            }
+        }
+        val trimmed = merged
+            .sortedBy { it.timestampMs }
+            .takeLast(MAX_THREAD_MESSAGES)
+        saveThreadList(context, threadKey, trimmed)
+        return trimmed
+    }
+
+    @Synchronized
+    fun appendMessageToThread(
+        context: Context,
+        threadKey: String,
+        message: ThreadMessage,
+    ) {
+        mergeThreadMessages(context, threadKey, listOf(message))
+    }
+
+    private fun saveThreadList(
+        context: Context,
+        threadKey: String,
+        messages: List<ThreadMessage>,
+    ) {
+        val array = JSONArray()
+        messages.forEach { msg ->
+            array.put(
+                JSONObject().apply {
+                    put("isFromMe", msg.isFromMe)
+                    put("text", msg.text)
+                    put("timestampMs", msg.timestampMs)
+                }
+            )
+        }
+        threadPrefs(context).edit().putString(threadKey, array.toString()).apply()
     }
 
     fun readLogs(context: Context): List<AutoReplyLogEntry> {
@@ -208,6 +296,7 @@ object AutoReplyPreferences {
     fun clearLogs(context: Context) {
         ensureInitialized(context)
         prefs(context).edit().remove(KEY_LOGS_JSON).apply()
+        threadPrefs(context).edit().clear().apply()
         _logsFlow.value = emptyList()
     }
 

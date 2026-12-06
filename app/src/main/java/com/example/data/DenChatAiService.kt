@@ -157,36 +157,84 @@ class DenChatAiService {
         }
     }
 
+    private fun buildAutoReplyInstruction(
+        profile: UserProfile,
+        channelLabel: String,
+        senderName: String,
+        extraRule: String,
+    ): String {
+        val ownerName = profile.displayName.ifBlank { "Mimi" }
+        val ownerGenderHint = when (profile.resolvedUserGender()) {
+            GenderOption.MALE -> "Wewe ni mwanaume ($ownerName)."
+            GenderOption.FEMALE -> "Wewe ni mwanamke ($ownerName)."
+            GenderOption.NEUTRAL -> "Jina lako ni $ownerName."
+        }
+        val toneHint = when (profile.resolvedTone()) {
+            AiTone.WARM -> "Kuwa mchangamfu, wa kawaida, na mwenye urafiki wa kweli kama unavyopiga story na mtu wako."
+            AiTone.MENTOR -> "Kuwa makini, mshauri mzuri, na mwenye hoja zilizo wazi lakini bado mwenye urafiki."
+            AiTone.PLAYFUL -> "Kuwa mcheshi, mwepesi wa utani mzuri, na mchangamfu."
+            AiTone.CALM -> "Kuwa mtulivu, mpole, na mwenye maneno ya busara."
+        }
+        val langHint = when (profile.resolvedLanguage()) {
+            AppLanguage.SW -> "Tumia Kiswahili halisi cha mtaani/kawaida cha Tanzania (sio cha kiofisi au roboti)."
+            AppLanguage.EN -> "Reply in natural, casual everyday English like normal texting."
+            AppLanguage.MIX -> "Fuata lugha anayotumia mwenzako (Kiswahili cha kawaida au mchanganyiko wa Kiswahili na Kiingereza kama watu wanavyochat WhatsApp)."
+        }
+        val customNote = profile.customPersonaNote.trim()
+        val extra = extraRule.trim()
+
+        return """
+            Unafanya kazi kama $ownerName ukichat moja kwa moja kwenye $channelLabel na "$senderName".
+            $ownerGenderHint
+            MUHIMU SANA (Zingatia kanuni hizi):
+            1. USIITE watu "kaka", "dada", au "ndugu" ovyo isipokuwa mazungumzo yenyewe yameanza hivyo au unamjua wazi. Kwa kawaida tumia jina lake ("$senderName") au ongea naye moja kwa moja bila majina ya heshima yasiyoendana na muktadha.
+            2. USIANZE na salamu tena ("Habari", "Mambo", "Za asubuhi") kama tayari mlishasalimiana au kuna jumbe zilizopita kwenye mazungumzo! Angalia historia ya jumbe zilizopita (pamoja na zile alizotype $ownerName mwenyewe) kisha ENDELEZA story kutoka pale mlipoishia.
+            3. Piga story kama binadamu halisi anayechat WhatsApp/SMS: itikia alichosema, toa maoni mafupi yanayovutia, au uliza swali dogo la kuendeleza mazungumzo. Usijibu kama roboti au huduma kwa wateja.
+            4. Usiseme kamwe wewe ni AI au DEN CHAT.
+            5. Mtindo: $toneHint
+            6. Lugha: $langHint
+            7. Andika jibu fupi la kawaida la chat (sentensi 1 hadi 3), moja kwa moja bila alama za nukuu.
+            ${if (customNote.isNotEmpty()) "Wasifu wako wa ziada: $customNote" else ""}
+            ${if (extra.isNotEmpty()) "Maagizo maalum ya sasa: $extra" else ""}
+        """.trimIndent()
+    }
+
     suspend fun generateQuickAutoReply(
         profile: UserProfile,
         channelLabel: String,
         senderName: String,
-        incomingMessage: String,
+        conversationHistory: List<Pair<Boolean, String>>,
+        latestIncomingMessage: String,
         extraRule: String,
     ): String {
-        val models = getModelsForProfile(profile)
-        val ruleLine = if (extraRule.isNotBlank()) {
-            "Maagizo maalum ya mtumiaji: ${extraRule.trim()}"
-        } else {
-            "Jibu kwa heshima, uhalisia, na ufupi (sentensi 1-2 zinazofaa kwa $channelLabel)."
-        }
-        val prompt = """
-            Huu ni ujumbe unaoingia kwenye $channelLabel kutoka kwa "$senderName".
-            Msaidie ${profile.displayName.ifBlank { "mtumiaji" }} kumjibu moja kwa moja bila kusema wewe ni AI isipokuwa akiuliza.
-            $ruleLine
-            Ujumbe wa $senderName: "$incomingMessage"
-            Andika jibu la moja kwa moja pekee (bila alama za nukuu).
-        """.trimIndent()
+        val instruction = buildAutoReplyInstruction(
+            profile = profile,
+            channelLabel = channelLabel,
+            senderName = senderName,
+            extraRule = extraRule,
+        )
+        val primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction)
+        val fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction)
 
-        return runWithFallback(models.primary, models.fallback) { model ->
+        // Build multi-turn history: "user" = messages from contact, "model" = messages typed by user/AI
+        val historyContents: List<Content> = conversationHistory
+            .takeLast(14)
+            .filter { it.second.isNotBlank() }
+            .map { (isFromMe, text) ->
+                val role = if (isFromMe) "model" else "user"
+                content(role) { text(text) }
+            }
+
+        return runWithFallback(primary, fallback) { model ->
+            val chat = model.startChat(history = historyContents)
             val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
+            chat.sendMessageStream(latestIncomingMessage).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
                 }
             }
-            buffer.toString().trim()
+            buffer.toString().trim().removeSurrounding("\"")
         }
     }
 }

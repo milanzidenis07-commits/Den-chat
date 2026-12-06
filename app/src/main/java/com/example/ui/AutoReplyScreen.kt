@@ -126,7 +126,7 @@ fun AutoReplyScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Inajibu watu wako yenyewe kupitia Notification kwa muhusika wa ${profile.resolvedUserGender().swLabel}.",
+                        text = "Inaendeleza story kama binadamu kwa kusoma jumbe zilizopita (pamoja na zako) kwa mtindo wa ${profile.resolvedTone().swLabel}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -336,7 +336,7 @@ fun AutoReplyScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(10, 15, 30, 60).forEach { sec ->
+                        listOf(5, 10, 15, 30).forEach { sec ->
                             FilterChip(
                                 selected = settings.cooldownSeconds == sec,
                                 onClick = {

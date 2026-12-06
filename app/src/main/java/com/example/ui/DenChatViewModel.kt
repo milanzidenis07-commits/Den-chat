@@ -123,15 +123,6 @@ class DenChatViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    private val _isQuickReplyGenerating = MutableStateFlow(false)
-    val isQuickReplyGenerating: StateFlow<Boolean> = _isQuickReplyGenerating.asStateFlow()
-
-    private val _quickReplyDraft = MutableStateFlow("")
-    val quickReplyDraft: StateFlow<String> = _quickReplyDraft.asStateFlow()
-
-    private val _quickReplyError = MutableStateFlow<String?>(null)
-    val quickReplyError: StateFlow<String?> = _quickReplyError.asStateFlow()
-
     private fun unwrapFirestoreException(error: Throwable): FirebaseFirestoreException? =
         generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -315,56 +306,6 @@ class DenChatViewModel(
             } finally {
                 _streamingReplyText.value = ""
                 _isAiGenerating.value = false
-            }
-        }
-    }
-
-    fun updateQuickReplyDraft(text: String) {
-        _quickReplyDraft.value = text
-    }
-
-    fun dismissQuickReplyError() {
-        _quickReplyError.value = null
-    }
-
-    fun generateQuickReply(
-        profile: UserProfile,
-        channelLabel: String,
-        senderName: String,
-        incomingMessage: String,
-        customRule: String,
-        onGenerated: (String) -> Unit = {},
-    ) {
-        val cleanedMsg = incomingMessage.trim()
-        if (cleanedMsg.isBlank() || _isQuickReplyGenerating.value) return
-
-        viewModelScope.launch {
-            _quickReplyError.value = null
-            _isQuickReplyGenerating.value = true
-            try {
-                val reply = aiService.generateQuickAutoReply(
-                    profile = profile,
-                    channelLabel = channelLabel,
-                    senderName = senderName.trim().ifBlank { "Rafiki" },
-                    incomingMessage = cleanedMsg,
-                    extraRule = customRule,
-                )
-                if (reply.isNotBlank()) {
-                    _quickReplyDraft.value = reply
-                    onGenerated(reply)
-                } else {
-                    _quickReplyError.value = "AI hakurudisha jibu. Jaribu tena."
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Quick reply timed out", e)
-                _quickReplyError.value = "Muda umeisha (Timeout). Jaribu tena."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Quick reply failed", e)
-                _quickReplyError.value = e.localizedMessage ?: "Imeshindikana kutengeneza jibu."
-            } finally {
-                _isQuickReplyGenerating.value = false
             }
         }
     }
