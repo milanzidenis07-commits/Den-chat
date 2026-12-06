@@ -234,6 +234,7 @@ fun AuthScreen(
                         scope = scope,
                         onAuthCancelled = {
                             isLoading = false
+                            errorMessage = "Kuingia kumesitishwa baada ya kuchagua akaunti. Kama umejenga APK kupitia GitHub, hakikisha secret ya DEBUG_KEYSTORE_BASE64 imewekwa au jaribu tena."
                         },
                     )
                 },
