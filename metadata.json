@@ -1,0 +1,6 @@
+{
+  "name": "DEN CHAT",
+  "description": "Gender-adaptive AI chat companion with invite-code sharing and access control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

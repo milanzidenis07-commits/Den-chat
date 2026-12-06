@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">DEN CHAT</string>
+    <string name="brand_tagline">AI Chat Inayojibu Kulingana na Muhusika Wako</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_persona">Muhusika</string>
+    <string name="nav_codes">Codes</string>
+    <string name="cd_welcome_hero">DEN CHAT conversational audio-wave artwork</string>
+    <string name="cd_persona_male">Male persona portrait</string>
+    <string name="cd_persona_female">Female persona portrait</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_copy_code">Copy invite code</string>
+    <string name="cd_share_code">Share invite code</string>
+    <string name="cd_clear_chat">Clear chat history</string>
+    <string name="cd_sign_out">Sign out</string>
+</resources>

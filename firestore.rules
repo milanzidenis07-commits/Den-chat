@@ -1,0 +1,245 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeId(codeId) {
+      return codeId is string && codeId.size() >= 6 && codeId.size() <= 24 && codeId.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'milanzidenis07@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidGender(val) {
+      return val is string && val in ['MALE', 'FEMALE', 'NEUTRAL'];
+    }
+
+    function isValidTone(val) {
+      return val is string && val in ['WARM', 'MENTOR', 'PLAYFUL', 'CALM'];
+    }
+
+    function isValidLanguage(val) {
+      return val is string && val in ['SW', 'EN', 'MIX'];
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidGender(data.userGender) &&
+             isValidGender(data.aiCompanionGender) &&
+             isValidTone(data.aiTone) &&
+             isValidLanguage(data.language) &&
+             (!('customPersonaNote' in data) || (data.customPersonaNote is string && data.customPersonaNote.size() <= 300)) &&
+             data.activatedCode is string && data.activatedCode.size() >= 3 && data.activatedCode.size() <= 24 &&
+             data.role is string && data.role in ['OWNER', 'MEMBER'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.sender is string && data.sender in ['USER', 'AI'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 12000 &&
+             isValidGender(data.userGenderSnapshot) &&
+             isValidGender(data.aiCompanionGenderSnapshot) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidInviteCode(data) {
+      return data.code is string && isValidCodeId(data.code) &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.recipientLabel is string && data.recipientLabel.size() >= 1 && data.recipientLabel.size() <= 40 &&
+             isValidGender(data.targetGender) &&
+             isValidGender(data.aiCompanionGender) &&
+             isValidTone(data.aiTone) &&
+             isValidLanguage(data.language) &&
+             data.allowCustomGender is bool &&
+             data.status is string && data.status in ['ACTIVE', 'REDEEMED', 'REVOKED'] &&
+             data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 50 &&
+             data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.maxUses &&
+             (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() >= 1 && data.redeemedByUid.size() <= 128)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCodeRedemption(codeId) {
+      return isValidCodeId(codeId) &&
+             getAfter(/databases/$(database)/documents/invite_codes/$(codeId)).data.redeemedByUid == request.auth.uid;
+    }
+
+    // --- Admin Registry (read-only by self) ---
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId);
+    }
+
+    // --- User Profiles & Private Chat Messages ---
+    match /users/{userId} {
+      allow get, list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'userGender', 'aiCompanionGender',
+                         'aiTone', 'language', 'activatedCode', 'role', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'userGender', 'aiCompanionGender',
+                         'aiTone', 'language', 'customPersonaNote', 'activatedCode',
+                         'role', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming()) &&
+                       (
+                         (isAdmin() && (incoming().activatedCode == 'OWNER' || isValidCodeRedemption(incoming().activatedCode))) ||
+                         (!isAdmin() && incoming().role == 'MEMBER' && isValidCodeRedemption(incoming().activatedCode))
+                       );
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().role == existing().role &&
+                       (
+                         // Action 1: Update persona preferences (role & activatedCode stay immutable)
+                         (
+                           incoming().activatedCode == existing().activatedCode &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'userGender', 'aiCompanionGender',
+                             'aiTone', 'language', 'customPersonaNote', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Apply a new invite code atomically
+                         (
+                           isValidCodeRedemption(incoming().activatedCode) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'userGender', 'aiCompanionGender',
+                             'aiTone', 'language', 'customPersonaNote', 'activatedCode', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'sender', 'text',
+                           'userGenderSnapshot', 'aiCompanionGenderSnapshot', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sender', 'text',
+                           'userGenderSnapshot', 'aiCompanionGenderSnapshot', 'createdAt'
+                         ]) &&
+                         isValidChatMessage(incoming());
+
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+
+    // --- Invite Codes ---
+    match /invite_codes/{codeId} {
+      // Exact code lookup allowed for signed-in users so they can verify & redeem a code they received;
+      // list is strictly restricted to the Admin/Owner who created the codes.
+      allow get: if isSignedIn() && isValidCodeId(codeId);
+      allow list: if isAdmin() && resource.data.creatorUid == request.auth.uid;
+
+      allow create: if isAdmin() &&
+                       isValidCodeId(codeId) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().code == codeId &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().usedCount == 0 &&
+                       !('redeemedByUid' in incoming()) &&
+                       incoming().keys().hasAll([
+                         'code', 'creatorUid', 'recipientLabel', 'targetGender',
+                         'aiCompanionGender', 'aiTone', 'language', 'allowCustomGender',
+                         'status', 'maxUses', 'usedCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'code', 'creatorUid', 'recipientLabel', 'targetGender',
+                         'aiCompanionGender', 'aiTone', 'language', 'allowCustomGender',
+                         'status', 'maxUses', 'usedCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidInviteCode(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidCodeId(codeId) &&
+                       isValidInviteCode(incoming()) &&
+                       incoming().creatorUid == existing().creatorUid &&
+                       incoming().code == existing().code &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Tier 1 (Admin/Owner): manage or revoke own invite codes
+                         (
+                           isAdmin() &&
+                           existing().creatorUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'recipientLabel', 'targetGender', 'aiCompanionGender',
+                             'aiTone', 'language', 'allowCustomGender', 'status',
+                             'maxUses', 'updatedAt'
+                           ])
+                         ) ||
+                         // Tier 2 (Recipient): atomically redeem an ACTIVE invite code
+                         (
+                           existing().status == 'ACTIVE' &&
+                           existing().usedCount < existing().maxUses &&
+                           incoming().recipientLabel == existing().recipientLabel &&
+                           incoming().targetGender == existing().targetGender &&
+                           incoming().aiCompanionGender == existing().aiCompanionGender &&
+                           incoming().aiTone == existing().aiTone &&
+                           incoming().language == existing().language &&
+                           incoming().allowCustomGender == existing().allowCustomGender &&
+                           incoming().maxUses == existing().maxUses &&
+                           incoming().usedCount == existing().usedCount + 1 &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           incoming().status == (incoming().usedCount >= existing().maxUses ? 'REDEEMED' : 'ACTIVE') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'usedCount', 'status', 'redeemedByUid', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidCodeId(codeId) && existing().creatorUid == request.auth.uid;
+    }
+  }
+}
