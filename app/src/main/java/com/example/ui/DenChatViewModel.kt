@@ -17,6 +17,7 @@ import com.example.data.UserRole
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -256,18 +257,14 @@ class DenChatViewModel(
 
             val existingMessages = (messagesState.value as? UiState.Success)?.data ?: emptyList()
 
-            val saveUserResult = repository.saveChatMessage(
-                userId = currentUserId,
-                sender = MessageSender.USER,
-                text = text,
-                userGender = activeProfile.resolvedUserGender(),
-                aiCompanionGender = activeProfile.resolvedAiGender(),
-            )
-            if (saveUserResult.isFailure) {
-                _isAiGenerating.value = false
-                _aiError.value = saveUserResult.exceptionOrNull()?.localizedMessage
-                    ?: "Imeshindikana kutuma ujumbe."
-                return@launch
+            val saveUserDeferred = async {
+                repository.saveChatMessage(
+                    userId = currentUserId,
+                    sender = MessageSender.USER,
+                    text = text,
+                    userGender = activeProfile.resolvedUserGender(),
+                    aiCompanionGender = activeProfile.resolvedAiGender(),
+                )
             }
 
             try {
@@ -279,6 +276,10 @@ class DenChatViewModel(
                         _streamingReplyText.value = partial
                     }
                 )
+                val saveUserResult = saveUserDeferred.await()
+                if (saveUserResult.isFailure) {
+                    Log.w(TAG, "User message save failed", saveUserResult.exceptionOrNull())
+                }
                 if (fullReply.isNotBlank()) {
                     val saveAiResult = repository.saveChatMessage(
                         userId = currentUserId,

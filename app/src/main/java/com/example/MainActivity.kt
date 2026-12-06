@@ -16,9 +16,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,11 +56,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
+import com.example.autoreply.AutoReplyPreferences
 import com.example.data.DenChatAiService
 import com.example.data.DenChatRepository
 import com.example.data.UserProfile
 import com.example.security.configureAppCheck
 import com.example.ui.ActivationScreen
+import com.example.ui.AutoReplyScreen
 import com.example.ui.ChatScreen
 import com.example.ui.DenChatViewModel
 import com.example.ui.InviteCodesScreen
@@ -81,6 +85,7 @@ private enum class DenChatTab(
     val unselectedIcon: ImageVector,
 ) {
     CHAT(R.string.nav_chat, Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
+    AUTO_REPLY(R.string.nav_autoreply, Icons.Rounded.MarkChatUnread, Icons.Outlined.MarkChatUnread),
     PERSONA(R.string.nav_persona, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
     CODES(R.string.nav_codes, Icons.Rounded.Key, Icons.Outlined.Key),
 }
@@ -214,12 +219,17 @@ private fun DenChatMainScaffold(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    LaunchedEffect(profile) {
+        AutoReplyPreferences.saveActiveProfile(context, profile)
+    }
 
     val availableTabs = remember(viewModel.isVerifiedOwner, profile.role) {
         if (viewModel.canManageCodes(profile)) {
-            listOf(DenChatTab.CHAT, DenChatTab.PERSONA, DenChatTab.CODES)
+            listOf(DenChatTab.CHAT, DenChatTab.AUTO_REPLY, DenChatTab.PERSONA, DenChatTab.CODES)
         } else {
-            listOf(DenChatTab.CHAT, DenChatTab.PERSONA)
+            listOf(DenChatTab.CHAT, DenChatTab.AUTO_REPLY, DenChatTab.PERSONA)
         }
     }
 
@@ -292,6 +302,12 @@ private fun DenChatMainScaffold(
                             viewModel = viewModel,
                             profile = profile,
                             onOpenPersona = { activeTab = DenChatTab.PERSONA },
+                        )
+                        DenChatTab.AUTO_REPLY -> AutoReplyScreen(
+                            profile = profile,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
                         )
                         DenChatTab.PERSONA -> PersonaStudioScreen(
                             viewModel = viewModel,

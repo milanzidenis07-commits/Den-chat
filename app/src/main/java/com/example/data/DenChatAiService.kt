@@ -22,10 +22,10 @@ class DenChatAiService {
 
     companion object {
         private const val TAG = "DenChatAiService"
-        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
+        private const val FALLBACK_MODEL = "gemini-4-hydrogen"
+        private const val PRIMARY_TIMEOUT_MS = 18_000L
+        private const val FALLBACK_TIMEOUT_MS = 30_000L
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -85,8 +85,8 @@ class DenChatAiService {
         val instruction = GenderPersonaPromptBuilder.buildSystemInstruction(profile)
         val created = ModelPair(
             personaKey = key,
-            primary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, instruction),
-            fallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, instruction),
+            primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction),
+            fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction),
         )
         cachedModels = created
         return created
@@ -136,7 +136,7 @@ class DenChatAiService {
     ): String {
         val models = getModelsForProfile(profile)
         val recentHistory: List<Content> = historyMessages
-            .takeLast(24)
+            .takeLast(12)
             .filter { it.text.isNotBlank() }
             .map { msg ->
                 val role = if (msg.resolvedSender() == MessageSender.USER) "user" else "model"
@@ -154,6 +154,39 @@ class DenChatAiService {
                 }
             }
             accumulatedText.toString().trim()
+        }
+    }
+
+    suspend fun generateQuickAutoReply(
+        profile: UserProfile,
+        channelLabel: String,
+        senderName: String,
+        incomingMessage: String,
+        extraRule: String,
+    ): String {
+        val models = getModelsForProfile(profile)
+        val ruleLine = if (extraRule.isNotBlank()) {
+            "Maagizo maalum ya mtumiaji: ${extraRule.trim()}"
+        } else {
+            "Jibu kwa heshima, uhalisia, na ufupi (sentensi 1-2 zinazofaa kwa $channelLabel)."
+        }
+        val prompt = """
+            Huu ni ujumbe unaoingia kwenye $channelLabel kutoka kwa "$senderName".
+            Msaidie ${profile.displayName.ifBlank { "mtumiaji" }} kumjibu moja kwa moja bila kusema wewe ni AI isipokuwa akiuliza.
+            $ruleLine
+            Ujumbe wa $senderName: "$incomingMessage"
+            Andika jibu la moja kwa moja pekee (bila alama za nukuu).
+        """.trimIndent()
+
+        return runWithFallback(models.primary, models.fallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                }
+            }
+            buffer.toString().trim()
         }
     }
 }

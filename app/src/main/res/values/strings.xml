@@ -3,8 +3,10 @@
     <string name="brand_tagline">AI Chat Inayojibu Kulingana na Muhusika Wako</string>
     <string name="sign_in_with_google">Sign in with Google</string>
     <string name="nav_chat">Chat</string>
+    <string name="nav_autoreply">Auto-Reply</string>
     <string name="nav_persona">Muhusika</string>
     <string name="nav_codes">Codes</string>
+    <string name="auto_reply_service_label">DEN CHAT Auto-Reply (WhatsApp &amp; SMS)</string>
     <string name="cd_welcome_hero">DEN CHAT conversational audio-wave artwork</string>
     <string name="cd_persona_male">Male persona portrait</string>
     <string name="cd_persona_female">Female persona portrait</string>
