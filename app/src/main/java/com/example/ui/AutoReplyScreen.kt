@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GroupOff
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
 import com.example.data.UserProfile
+import com.example.security.appCheckStatusFlow
 import com.example.security.ensureValidAppCheckToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -87,10 +90,12 @@ fun AutoReplyScreen(
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readSettings(context))
     val logs by AutoReplyPreferences.observeLogs(context)
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readLogs(context))
+    val appCheckStatus by appCheckStatusFlow.collectAsStateWithLifecycle()
 
     var hasListenerAccess by remember {
         mutableStateOf(AutoReplyPreferences.isNotificationListenerEnabled(context))
     }
+    var checkingAppCheck by remember { mutableStateOf(false) }
     var ruleDraft by remember(settings.customRule) { mutableStateOf(settings.customRule) }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -269,7 +274,7 @@ fun AutoReplyScreen(
                             if (enabled) {
                                 scope.launch {
                                     val status = withContext(Dispatchers.IO) {
-                                        ensureValidAppCheckToken(context, forceRefresh = true)
+                                        ensureValidAppCheckToken(context, forceRefresh = false)
                                     }
                                     if (!status.isValid) {
                                         onShowMessage("Onyo la App Check: ${status.detail}")
@@ -281,6 +286,60 @@ fun AutoReplyScreen(
                         },
                         testTag = "autoreply_master_switch",
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = when {
+                                appCheckStatus?.isValid == true -> MaterialTheme.colorScheme.secondary
+                                appCheckStatus?.isValid == false -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = when {
+                                checkingAppCheck -> "Inakagua ulinzi wa AI..."
+                                appCheckStatus?.isValid == true -> "Ulinzi wa AI (App Check): Uko tayari"
+                                appCheckStatus?.isValid == false -> "Ulinzi wa AI: ${appCheckStatus?.detail}"
+                                else -> "Ulinzi wa AI: Bonyeza Kagua kuhakikisha"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (appCheckStatus?.isValid == false) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            enabled = !checkingAppCheck,
+                            onClick = {
+                                scope.launch {
+                                    checkingAppCheck = true
+                                    val status = withContext(Dispatchers.IO) {
+                                        ensureValidAppCheckToken(context, forceRefresh = false)
+                                    }
+                                    checkingAppCheck = false
+                                    onShowMessage(
+                                        if (status.isValid) {
+                                            "Ulinzi wa AI uko tayari kwa Auto-Reply!"
+                                        } else {
+                                            status.detail
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("check_appcheck_status_button"),
+                        ) {
+                            Text("Kagua")
+                        }
+                    }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

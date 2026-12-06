@@ -111,6 +111,9 @@ class DenChatAiService {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
+        if (generateSequence<Throwable>(e) { it.cause }.any { it is java.io.IOException }) {
+            return !isAppCheckError(e)
+        }
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
