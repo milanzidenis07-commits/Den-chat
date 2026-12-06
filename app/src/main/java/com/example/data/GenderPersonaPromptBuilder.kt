@@ -1,8 +1,86 @@
 package com.example.data
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+data class LocalTimeContext(
+    val clock24h: String,
+    val dayNameSw: String,
+    val periodSw: String,
+    val periodEn: String,
+    val activityHintSw: String,
+) {
+    val summaryLine: String
+        get() = "$dayNameSw, saa $clock24h ($periodSw / $periodEn) — $activityHintSw"
+}
+
 object GenderPersonaPromptBuilder {
 
-    fun buildSystemInstruction(profile: UserProfile): String {
+    fun currentLocalTimeContext(calendar: Calendar = Calendar.getInstance()): LocalTimeContext {
+        val hour = calendar.get(Calendar.HOUR_OF_DAY)
+        val clock24h = SimpleDateFormat("HH:mm", Locale.getDefault()).format(calendar.time)
+        val dayNameSw = when (calendar.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.SUNDAY -> "Jumapili"
+            Calendar.MONDAY -> "Jumatatu"
+            Calendar.TUESDAY -> "Jumanne"
+            Calendar.WEDNESDAY -> "Jumatano"
+            Calendar.THURSDAY -> "Alhamisi"
+            Calendar.FRIDAY -> "Ijumaa"
+            Calendar.SATURDAY -> "Jumamosi"
+            else -> ""
+        }
+
+        return when (hour) {
+            in 5..6 -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Asubuhi mapema",
+                periodEn = "Early morning",
+                activityHintSw = "watu ndio wanaamka au kujiandaa na siku",
+            )
+            in 7..11 -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Asubuhi",
+                periodEn = "Morning",
+                activityHintSw = "muda wa asubuhi, harakati za kuanza siku au kazi",
+            )
+            in 12..15 -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Mchana",
+                periodEn = "Afternoon",
+                activityHintSw = "muda wa mchana, pilikapilika au mapumziko ya mchana",
+            )
+            in 16..18 -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Jioni",
+                periodEn = "Evening",
+                activityHintSw = "muda wa jioni, kurudi kutoka mizunguko au kutulia",
+            )
+            in 19..23 -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Usiku",
+                periodEn = "Night",
+                activityHintSw = "muda wa usiku, mapumziko ya nyumbani au kabla ya kulala",
+            )
+            else -> LocalTimeContext(
+                clock24h = clock24h,
+                dayNameSw = dayNameSw,
+                periodSw = "Usiku wa manane",
+                periodEn = "Late night",
+                activityHintSw = "usiku sana, tulivu au mtu bado yuko macho",
+            )
+        }
+    }
+
+    fun buildSystemInstruction(
+        profile: UserProfile,
+        timeContext: LocalTimeContext = currentLocalTimeContext(),
+    ): String {
         val userGender = profile.resolvedUserGender()
         val aiGender = profile.resolvedAiGender()
         val tone = profile.resolvedTone()
@@ -66,6 +144,10 @@ object GenderPersonaPromptBuilder {
         return """
             You are DEN CHAT, an intelligent, emotionally perceptive AI chat companion.
             Your core capability is adapting dynamically to the user's active character/gender profile ("muhusika").
+
+            Live Local Time on User's Phone:
+            - ${timeContext.summaryLine}
+            - Be naturally aware of the current time of day (morning/asubuhi, afternoon/mchana, evening/jioni, night/usiku) without forcing it into every sentence.
 
             User Profile:
             - Name: $name

@@ -50,7 +50,7 @@ class DenChatAiService {
 
     private var cachedModels: ModelPair? = null
 
-    private fun buildPersonaKey(profile: UserProfile): String =
+    private fun buildPersonaKey(profile: UserProfile, timeContext: LocalTimeContext): String =
         listOf(
             profile.displayName,
             profile.userGender,
@@ -58,6 +58,8 @@ class DenChatAiService {
             profile.aiTone,
             profile.language,
             profile.customPersonaNote,
+            timeContext.dayNameSw,
+            timeContext.clock24h,
         ).joinToString("|")
 
     private fun createModel(
@@ -77,12 +79,13 @@ class DenChatAiService {
     )
 
     private fun getModelsForProfile(profile: UserProfile): ModelPair {
-        val key = buildPersonaKey(profile)
+        val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
+        val key = buildPersonaKey(profile, timeContext)
         val existing = cachedModels
         if (existing != null && existing.personaKey == key) {
             return existing
         }
-        val instruction = GenderPersonaPromptBuilder.buildSystemInstruction(profile)
+        val instruction = GenderPersonaPromptBuilder.buildSystemInstruction(profile, timeContext)
         val created = ModelPair(
             personaKey = key,
             primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction),
@@ -162,6 +165,7 @@ class DenChatAiService {
         channelLabel: String,
         senderName: String,
         extraRule: String,
+        timeContext: LocalTimeContext,
     ): String {
         val ownerName = profile.displayName.ifBlank { "Mimi" }
         val ownerGenderHint = when (profile.resolvedUserGender()) {
@@ -186,6 +190,11 @@ class DenChatAiService {
         return """
             Unafanya kazi kama $ownerName ukichat moja kwa moja kwenye $channelLabel na "$senderName".
             $ownerGenderHint
+
+            MUDA HALISI SASA HIVI KWENYE SIMU YAKO:
+            - ${timeContext.summaryLine}
+            - Tumia uelewa wa muda huu kiasili kama binadamu (mfano: usiseme "usiku mwema" mchana, au "habari za asubuhi" jioni; jibu kulingana na hali halisi ya ${timeContext.periodSw.lowercase()}, lakini usilazimishe kutaja saa kila meseji kama hakuna ulazima).
+
             MUHIMU SANA (Zingatia kanuni hizi):
             1. USIITE watu "kaka", "dada", au "ndugu" ovyo isipokuwa mazungumzo yenyewe yameanza hivyo au unamjua wazi. Kwa kawaida tumia jina lake ("$senderName") au ongea naye moja kwa moja bila majina ya heshima yasiyoendana na muktadha.
             2. USIANZE na salamu tena ("Habari", "Mambo", "Za asubuhi") kama tayari mlishasalimiana au kuna jumbe zilizopita kwenye mazungumzo! Angalia historia ya jumbe zilizopita (pamoja na zile alizotype $ownerName mwenyewe) kisha ENDELEZA story kutoka pale mlipoishia.
@@ -207,11 +216,13 @@ class DenChatAiService {
         latestIncomingMessage: String,
         extraRule: String,
     ): String {
+        val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
         val instruction = buildAutoReplyInstruction(
             profile = profile,
             channelLabel = channelLabel,
             senderName = senderName,
             extraRule = extraRule,
+            timeContext = timeContext,
         )
         val primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction)
         val fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction)
