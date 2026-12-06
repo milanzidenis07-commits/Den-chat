@@ -62,7 +62,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
-import com.example.autoreply.AutoReplySettings
 import com.example.data.UserProfile
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -110,7 +109,6 @@ fun AutoReplyScreen(
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -128,7 +126,7 @@ fun AutoReplyScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Jibu watu wako kiotomatiki kupitia Notification kwa muhusika wa ${profile.resolvedUserGender().swLabel}.",
+                        text = "Inajibu watu wako yenyewe kupitia Notification kwa muhusika wa ${profile.resolvedUserGender().swLabel}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -189,11 +187,11 @@ fun AutoReplyScreen(
 
                     Text(
                         text = if (hasListenerAccess) {
-                            "DEN CHAT sasa inaweza kusoma notification za WhatsApp na SMS na kujibu moja kwa moja bila kufungua app."
+                            "DEN CHAT imeunganishwa na Notification za simu. Washa swichi ya Auto-Reply hapo chini ili ianze kujibu WhatsApp na SMS yenyewe."
                         } else {
-                            "1. Bonyeza 'Fungua Settings za Notification' hapo chini.\n" +
-                                "2. Tafuta DEN CHAT kisha washa 'Allow notification access'.\n" +
-                                "3. Kwenye Android 13+, kama swichi imefungwa rangi ya kijivu, bonyeza 'App Info' > nukta 3 juu kulia > 'Allow restricted settings', kisha rudi uiwashe."
+                            "1. Bonyeza 'Fungua Settings za Simu' hapo chini.\n" +
+                                "2. Chagua DEN CHAT kisha washa 'Allow notification access'.\n" +
+                                "3. Kama imefungwa rangi ya kijivu (Restricted setting), bonyeza 'App Info' > nukta 3 juu kulia > 'Allow restricted settings', kisha rudi uiwashe."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -255,7 +253,7 @@ fun AutoReplyScreen(
                         subtitle = if (hasListenerAccess) {
                             "AI atajibu ujumbe unaoingia papo hapo."
                         } else {
-                            "Washa pia ruhusa ya Notification Access hapo juu ili ifanye kazi."
+                            "Washa pia ruhusa ya Notification Access hapo juu."
                         },
                         checked = settings.masterEnabled,
                         onCheckedChange = { enabled ->
@@ -274,7 +272,7 @@ fun AutoReplyScreen(
                     AutoReplyToggleRow(
                         icon = Icons.Rounded.Forum,
                         title = "WhatsApp & WhatsApp Business",
-                        subtitle = "Jibu chat zinazoingia kutoka com.whatsapp na WA Business.",
+                        subtitle = "Jibu chat zinazoingia kutoka WhatsApp moja kwa moja.",
                         checked = settings.whatsappEnabled,
                         onCheckedChange = { enabled ->
                             AutoReplyPreferences.updateSettings(context) {
@@ -287,7 +285,7 @@ fun AutoReplyScreen(
                     AutoReplyToggleRow(
                         icon = Icons.Rounded.Sms,
                         title = "SMS / Ujumbe wa Kawaida",
-                        subtitle = "Jibu SMS zinazoingia kwenye Messages / SMS app ya simu yako.",
+                        subtitle = "Jibu SMS zinazoingia kwenye Messages / SMS app.",
                         checked = settings.smsEnabled,
                         onCheckedChange = { enabled ->
                             AutoReplyPreferences.updateSettings(context) {
@@ -312,7 +310,7 @@ fun AutoReplyScreen(
                 }
             }
 
-            // Step 3: Speed / Cooldown & Custom Auto-Reply Instruction
+            // Step 3: Cooldown & Custom Auto-Reply Rule
             Card(
                 shape = MaterialTheme.shapes.large,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -356,7 +354,7 @@ fun AutoReplyScreen(
                         onValueChange = { ruleDraft = it },
                         label = { Text("Maagizo ya Auto-Reply (Hiari)") },
                         placeholder = {
-                            Text("Mfano: Waambie nipo safarini, nitawapigia jioni, au ongea nao kwa uchangamfu.")
+                            Text("Mfano: Waambie nipo kwenye kikao, nitawapigia baadaye.")
                         },
                         minLines = 2,
                         maxLines = 4,
@@ -429,7 +427,7 @@ fun AutoReplyScreen(
 
                     if (logs.isEmpty()) {
                         Text(
-                            text = "Bado hakuna ujumbe wa WhatsApp au SMS uliojibiwa. Washa Notification Access na Master Switch hapo juu kisha subiri notification iingie.",
+                            text = "Bado hakuna ujumbe wa WhatsApp au SMS uliojibiwa. Washa Notification Access na Master Switch hapo juu kisha subiri ujumbe uingie.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -197,7 +197,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         val lowerMsg = message.lowercase()
         val lowerSender = sender.lowercase()
         return lowerMsg.contains("checking for new messages") ||
-            lowerMsg.contains("new messages") && lowerMsg.contains("chats") ||
-            lowerSender == "whatsapp" && lowerMsg.contains("messages from")
+            (lowerMsg.contains("new messages") && lowerMsg.contains("chats")) ||
+            (lowerSender == "whatsapp" && lowerMsg.contains("messages from"))
     }
 }
