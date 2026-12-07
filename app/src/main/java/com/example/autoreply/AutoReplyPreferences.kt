@@ -19,6 +19,35 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class ReplyAudienceMode(
+    val swLabel: String,
+    val swDesc: String,
+) {
+    ALL(
+        swLabel = "Jibu Wote",
+        swDesc = "AI atajibu kila mtu anayetuma ujumbe (ukiondoa magroup kama umewasha).",
+    ),
+    ONLY_SELECTED(
+        swLabel = "Watu Maalum Tu",
+        swDesc = "AI atajibu watu uliowachagua hapa chini pekee — wengine wote watapuuzwa.",
+    ),
+    EXCEPT_BLOCKED(
+        swLabel = "Usijibu Hawa",
+        swDesc = "AI atajibu kila mtu isipokuwa watu uliowazuia hapa chini.",
+    );
+
+    companion object {
+        fun fromStored(raw: String?): ReplyAudienceMode =
+            entries.firstOrNull { it.name == raw } ?: ALL
+    }
+}
+
+data class ObservedSender(
+    val name: String,
+    val channel: String,
+    val lastSeenMs: Long,
+)
+
 data class AutoReplySettings(
     val masterEnabled: Boolean = false,
     val whatsappEnabled: Boolean = true,
@@ -26,6 +55,9 @@ data class AutoReplySettings(
     val ignoreGroups: Boolean = true,
     val cooldownSeconds: Int = 5,
     val customRule: String = "",
+    val audienceMode: ReplyAudienceMode = ReplyAudienceMode.ALL,
+    val allowedSenders: List<String> = emptyList(),
+    val blockedSenders: List<String> = emptyList(),
 )
 
 data class ThreadMessage(
@@ -54,6 +86,10 @@ object AutoReplyPreferences {
     private const val KEY_IGNORE_GROUPS = "ignore_groups"
     private const val KEY_COOLDOWN_SEC = "cooldown_seconds"
     private const val KEY_CUSTOM_RULE = "custom_rule"
+    private const val KEY_AUDIENCE_MODE = "audience_mode"
+    private const val KEY_ALLOWED_SENDERS_JSON = "allowed_senders_json"
+    private const val KEY_BLOCKED_SENDERS_JSON = "blocked_senders_json"
+    private const val KEY_OBSERVED_SENDERS_JSON = "observed_senders_json"
 
     private const val KEY_PROFILE_NAME = "cached_profile_name"
     private const val KEY_PROFILE_USER_GENDER = "cached_profile_user_gender"
@@ -66,6 +102,7 @@ object AutoReplyPreferences {
     private const val KEY_SHARE_DOWNLOAD_URL = "share_download_url"
     private const val MAX_LOGS = 25
     private const val MAX_THREAD_MESSAGES = 16
+    private const val MAX_OBSERVED_SENDERS = 30
 
     val WHATSAPP_PACKAGES = setOf(
         "com.whatsapp",
@@ -86,6 +123,7 @@ object AutoReplyPreferences {
 
     private val _settingsFlow = MutableStateFlow(AutoReplySettings())
     private val _logsFlow = MutableStateFlow<List<AutoReplyLogEntry>>(emptyList())
+    private val _observedSendersFlow = MutableStateFlow<List<ObservedSender>>(emptyList())
     @Volatile
     private var initialized = false
 
@@ -100,7 +138,9 @@ object AutoReplyPreferences {
             synchronized(this) {
                 if (!initialized) {
                     _settingsFlow.value = readSettings(context)
-                    _logsFlow.value = readLogs(context)
+                    val logs = readLogs(context)
+                    _logsFlow.value = logs
+                    _observedSendersFlow.value = readObservedSendersInternal(context, logs)
                     initialized = true
                 }
             }
@@ -117,6 +157,32 @@ object AutoReplyPreferences {
         return _logsFlow.asStateFlow()
     }
 
+    fun observeObservedSenders(context: Context): Flow<List<ObservedSender>> {
+        ensureInitialized(context)
+        return _observedSendersFlow.asStateFlow()
+    }
+
+    private fun readStringList(p: SharedPreferences, key: String): List<String> {
+        val raw = p.getString(key, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val value = array.optString(i).trim()
+                    if (value.isNotEmpty()) add(value)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeStringList(editor: SharedPreferences.Editor, key: String, items: List<String>) {
+        val array = JSONArray()
+        items.forEach { array.put(it) }
+        editor.putString(key, array.toString())
+    }
+
     fun readSettings(context: Context): AutoReplySettings {
         val p = prefs(context)
         return AutoReplySettings(
@@ -126,21 +192,203 @@ object AutoReplyPreferences {
             ignoreGroups = p.getBoolean(KEY_IGNORE_GROUPS, true),
             cooldownSeconds = p.getInt(KEY_COOLDOWN_SEC, 5).coerceIn(3, 120),
             customRule = p.getString(KEY_CUSTOM_RULE, "").orEmpty(),
+            audienceMode = ReplyAudienceMode.fromStored(p.getString(KEY_AUDIENCE_MODE, null)),
+            allowedSenders = readStringList(p, KEY_ALLOWED_SENDERS_JSON),
+            blockedSenders = readStringList(p, KEY_BLOCKED_SENDERS_JSON),
         )
     }
 
+    @Synchronized
     fun updateSettings(context: Context, transform: (AutoReplySettings) -> AutoReplySettings) {
         ensureInitialized(context)
         val next = transform(readSettings(context))
-        prefs(context).edit()
+        val editor = prefs(context).edit()
             .putBoolean(KEY_MASTER, next.masterEnabled)
             .putBoolean(KEY_WHATSAPP, next.whatsappEnabled)
             .putBoolean(KEY_SMS, next.smsEnabled)
             .putBoolean(KEY_IGNORE_GROUPS, next.ignoreGroups)
             .putInt(KEY_COOLDOWN_SEC, next.cooldownSeconds.coerceIn(3, 120))
             .putString(KEY_CUSTOM_RULE, next.customRule)
-            .apply()
+            .putString(KEY_AUDIENCE_MODE, next.audienceMode.name)
+        writeStringList(editor, KEY_ALLOWED_SENDERS_JSON, next.allowedSenders)
+        writeStringList(editor, KEY_BLOCKED_SENDERS_JSON, next.blockedSenders)
+        editor.apply()
         _settingsFlow.value = next
+    }
+
+    private fun stripBidiAndWhitespace(raw: String): String =
+        raw.filter { Character.getType(it) != Character.FORMAT.toInt() }
+            .replace('\u00A0', ' ')
+            .trim()
+            .replace(Regex("\\s+"), " ")
+
+    private fun normalizeSenderName(raw: String): String =
+        stripBidiAndWhitespace(raw).lowercase()
+
+    private fun extractPhoneDigits(raw: String): String =
+        raw.filter { it.isDigit() }
+
+    private fun isPhoneLike(raw: String): Boolean {
+        val cleaned = stripBidiAndWhitespace(raw)
+        val digits = extractPhoneDigits(cleaned)
+        if (digits.length < 7) return false
+        val nonDigitAllowed = cleaned.all { it.isDigit() || it == '+' || it == '-' || it == ' ' || it == '(' || it == ')' }
+        return nonDigitAllowed
+    }
+
+    fun senderMatches(ruleEntry: String, incomingSender: String): Boolean {
+        val normEntry = normalizeSenderName(ruleEntry)
+        val normIncoming = normalizeSenderName(incomingSender)
+        if (normEntry.isEmpty() || normIncoming.isEmpty()) return false
+        if (normEntry == normIncoming) return true
+
+        if (isPhoneLike(ruleEntry) && isPhoneLike(incomingSender)) {
+            val d1 = extractPhoneDigits(ruleEntry)
+            val d2 = extractPhoneDigits(incomingSender)
+            if (d1 == d2) return true
+            if (d1.length >= 9 && d2.length >= 9 && d1.takeLast(9) == d2.takeLast(9)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun shouldReplyToSender(settings: AutoReplySettings, sender: String): Boolean {
+        val cleanSender = stripBidiAndWhitespace(sender)
+        if (cleanSender.isBlank()) return false
+        return when (settings.audienceMode) {
+            ReplyAudienceMode.ALL -> true
+            ReplyAudienceMode.ONLY_SELECTED ->
+                settings.allowedSenders.any { entry -> senderMatches(entry, cleanSender) }
+            ReplyAudienceMode.EXCEPT_BLOCKED ->
+                settings.blockedSenders.none { entry -> senderMatches(entry, cleanSender) }
+        }
+    }
+
+    fun addAllowedSender(context: Context, rawName: String) {
+        val clean = stripBidiAndWhitespace(rawName)
+        if (clean.isEmpty()) return
+        updateSettings(context) { current ->
+            val updatedAllowed = if (current.allowedSenders.any { senderMatches(it, clean) }) {
+                current.allowedSenders
+            } else {
+                current.allowedSenders + clean
+            }
+            val updatedBlocked = current.blockedSenders.filterNot { senderMatches(it, clean) }
+            current.copy(
+                allowedSenders = updatedAllowed,
+                blockedSenders = updatedBlocked,
+            )
+        }
+    }
+
+    fun removeAllowedSender(context: Context, name: String) {
+        updateSettings(context) { current ->
+            current.copy(
+                allowedSenders = current.allowedSenders.filterNot { senderMatches(it, name) }
+            )
+        }
+    }
+
+    fun addBlockedSender(context: Context, rawName: String) {
+        val clean = stripBidiAndWhitespace(rawName)
+        if (clean.isEmpty()) return
+        updateSettings(context) { current ->
+            val updatedBlocked = if (current.blockedSenders.any { senderMatches(it, clean) }) {
+                current.blockedSenders
+            } else {
+                current.blockedSenders + clean
+            }
+            val updatedAllowed = current.allowedSenders.filterNot { senderMatches(it, clean) }
+            current.copy(
+                blockedSenders = updatedBlocked,
+                allowedSenders = updatedAllowed,
+            )
+        }
+    }
+
+    fun removeBlockedSender(context: Context, name: String) {
+        updateSettings(context) { current ->
+            current.copy(
+                blockedSenders = current.blockedSenders.filterNot { senderMatches(it, name) }
+            )
+        }
+    }
+
+    private fun readObservedSendersInternal(
+        context: Context,
+        fallbackLogs: List<AutoReplyLogEntry> = emptyList(),
+    ): List<ObservedSender> {
+        val raw = prefs(context).getString(KEY_OBSERVED_SENDERS_JSON, null)
+        val parsed = if (raw != null) {
+            try {
+                val array = JSONArray(raw)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        if (name.isNotEmpty()) {
+                            add(
+                                ObservedSender(
+                                    name = name,
+                                    channel = obj.optString("channel", "Chat"),
+                                    lastSeenMs = obj.optLong("lastSeenMs", 0L),
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        if (parsed.isNotEmpty() || fallbackLogs.isEmpty()) return parsed
+
+        val seeded = mutableListOf<ObservedSender>()
+        for (log in fallbackLogs) {
+            val clean = log.sender.trim()
+            if (clean.isNotEmpty() && seeded.none { senderMatches(it.name, clean) }) {
+                seeded.add(
+                    ObservedSender(
+                        name = clean,
+                        channel = log.channel.ifBlank { "Chat" },
+                        lastSeenMs = log.timestampMs,
+                    )
+                )
+            }
+        }
+        return seeded.take(MAX_OBSERVED_SENDERS)
+    }
+
+    @Synchronized
+    fun recordObservedSender(context: Context, rawSender: String, channel: String) {
+        ensureInitialized(context)
+        val clean = stripBidiAndWhitespace(rawSender)
+        if (clean.isEmpty()) return
+        val existing = _observedSendersFlow.value
+        val updated = (listOf(
+            ObservedSender(
+                name = clean,
+                channel = channel,
+                lastSeenMs = System.currentTimeMillis(),
+            )
+        ) + existing.filterNot { senderMatches(it.name, clean) })
+            .take(MAX_OBSERVED_SENDERS)
+
+        val array = JSONArray()
+        updated.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("name", item.name)
+                    put("channel", item.channel)
+                    put("lastSeenMs", item.lastSeenMs)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_OBSERVED_SENDERS_JSON, array.toString()).apply()
+        _observedSendersFlow.value = updated
     }
 
     fun saveActiveProfile(context: Context, profile: UserProfile) {

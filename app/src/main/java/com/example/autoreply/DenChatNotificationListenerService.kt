@@ -105,6 +105,9 @@ class DenChatNotificationListenerService : NotificationListenerService() {
             return
         }
 
+        // Record sender so user can easily allow/block them with one tap inside AutoReplyScreen
+        AutoReplyPreferences.recordObservedSender(this, sender, channelLabel)
+
         val threadKey = "${sbn.packageName}|$sender"
         val extractedFromNotif = extractThreadMessagesFromNotification(
             style = style,
@@ -124,6 +127,11 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         // If the newest message in the notification was sent by the user himself, never auto-reply to self!
         val latestExtracted = extractedFromNotif.lastOrNull()
         if (latestExtracted != null && latestExtracted.threadMessage.isFromMe) {
+            return
+        }
+
+        if (!AutoReplyPreferences.shouldReplyToSender(settings, sender)) {
+            Log.d(TAG, "Skipping auto-reply for $sender due to audience filter (${settings.audienceMode}).")
             return
         }
 

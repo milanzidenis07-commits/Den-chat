@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,7 +63,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
+import com.example.autoreply.AutoReplySettings
+import com.example.autoreply.ReplyAudienceMode
 import com.example.data.UserProfile
+import com.example.ui.components.AutoReplyAudienceCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,6 +85,8 @@ fun AutoReplyScreen(
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readSettings(context))
     val logs by AutoReplyPreferences.observeLogs(context)
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readLogs(context))
+    val observedSenders by AutoReplyPreferences.observeObservedSenders(context)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     var hasListenerAccess by remember {
         mutableStateOf(AutoReplyPreferences.isNotificationListenerEnabled(context))
@@ -310,6 +316,13 @@ fun AutoReplyScreen(
                 }
             }
 
+            // Step 2b: Choose Who AI Replies To / Ignores
+            AutoReplyAudienceCard(
+                settings = settings,
+                observedSenders = observedSenders,
+                onShowMessage = onShowMessage,
+            )
+
             // Step 3: Cooldown & Custom Auto-Reply Rule
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -433,7 +446,40 @@ fun AutoReplyScreen(
                         )
                     } else {
                         logs.forEach { entry ->
-                            AutoReplyLogCard(entry = entry)
+                            AutoReplyLogCard(
+                                entry = entry,
+                                settings = settings,
+                                onToggleSenderRule = { sender ->
+                                    if (settings.audienceMode == ReplyAudienceMode.ONLY_SELECTED) {
+                                        val isAllowed = settings.allowedSenders.any {
+                                            AutoReplyPreferences.senderMatches(it, sender)
+                                        }
+                                        if (isAllowed) {
+                                            AutoReplyPreferences.removeAllowedSender(context, sender)
+                                            onShowMessage("$sender ameondolewa kwenye orodha ya kujibiwa.")
+                                        } else {
+                                            AutoReplyPreferences.addAllowedSender(context, sender)
+                                            onShowMessage("$sender ataendelea kujibiwa na AI.")
+                                        }
+                                    } else {
+                                        val isBlocked = settings.blockedSenders.any {
+                                            AutoReplyPreferences.senderMatches(it, sender)
+                                        }
+                                        if (isBlocked) {
+                                            AutoReplyPreferences.removeBlockedSender(context, sender)
+                                            onShowMessage("$sender ameruhusiwa kujibiwa tena.")
+                                        } else {
+                                            if (settings.audienceMode == ReplyAudienceMode.ALL) {
+                                                AutoReplyPreferences.updateSettings(context) {
+                                                    it.copy(audienceMode = ReplyAudienceMode.EXCEPT_BLOCKED)
+                                                }
+                                            }
+                                            AutoReplyPreferences.addBlockedSender(context, sender)
+                                            onShowMessage("$sender hatajibiwa na AI tena.")
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -485,10 +531,27 @@ private fun AutoReplyToggleRow(
 }
 
 @Composable
-private fun AutoReplyLogCard(entry: AutoReplyLogEntry) {
+private fun AutoReplyLogCard(
+    entry: AutoReplyLogEntry,
+    settings: AutoReplySettings,
+    onToggleSenderRule: (String) -> Unit,
+) {
     val timeLabel = remember(entry.timestampMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(entry.timestampMs))
     }
+    val isWhitelist = settings.audienceMode == ReplyAudienceMode.ONLY_SELECTED
+    val isInRuleList = if (isWhitelist) {
+        settings.allowedSenders.any { AutoReplyPreferences.senderMatches(it, entry.sender) }
+    } else {
+        settings.blockedSenders.any { AutoReplyPreferences.senderMatches(it, entry.sender) }
+    }
+    val actionLabel = when {
+        isWhitelist && isInRuleList -> "Anajibiwa ✓"
+        isWhitelist -> "Ruhusu"
+        isInRuleList -> "Amezuiwa"
+        else -> "Usijibu"
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         shape = MaterialTheme.shapes.medium,
@@ -514,6 +577,7 @@ private fun AutoReplyLogCard(entry: AutoReplyLogEntry) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -530,13 +594,49 @@ private fun AutoReplyLogCard(entry: AutoReplyLogEntry) {
                         text = entry.sender,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (entry.sender.isNotBlank()) {
+                        Surface(
+                            onClick = { onToggleSenderRule(entry.sender) },
+                            shape = RoundedCornerShape(50),
+                            color = if (!isWhitelist && isInRuleList) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else if (isWhitelist && isInRuleList) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag("log_toggle_sender_${entry.id}"),
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!isWhitelist && isInRuleList) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else if (isWhitelist && isInRuleList) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             Text(
