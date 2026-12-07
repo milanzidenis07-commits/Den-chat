@@ -192,7 +192,7 @@ private fun formatAppCheckErrorDetail(rawError: String): String {
     val lower = rawError.lowercase()
     return when {
         "too many attempts" in lower || "too many requests" in lower || "429" in lower ->
-            "Uthibitisho wa Google umezuiwa kwa muda kwenye IP/mtandao huu (Too many attempts). Zima Wi-Fi ujaribu Mobile Data (4G) au jaribu baadaye."
+            "Uthibitisho wa Google umezuiwa kwa muda (Too many attempts). Subiri muda mfupi ili huduma iruhusu maombi mapya."
         "network" in lower || "timeout" in lower || "timed out" in lower || "unable to resolve" in lower ->
             "Mtandao haupo imara kwa muda huu (Network Error)."
         else -> rawError.ifBlank { "Uthibitisho wa App Check umeshindikana." }

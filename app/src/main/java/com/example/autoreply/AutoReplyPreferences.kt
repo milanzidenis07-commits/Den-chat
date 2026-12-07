@@ -281,6 +281,7 @@ object AutoReplyPreferences {
         }
     }
 
+    @Synchronized
     fun appendLog(context: Context, entry: AutoReplyLogEntry) {
         ensureInitialized(context)
         val updated = (listOf(entry) + readLogs(context)).take(MAX_LOGS)
@@ -303,6 +304,7 @@ object AutoReplyPreferences {
         _logsFlow.value = updated
     }
 
+    @Synchronized
     fun clearLogs(context: Context) {
         ensureInitialized(context)
         prefs(context).edit().remove(KEY_LOGS_JSON).apply()

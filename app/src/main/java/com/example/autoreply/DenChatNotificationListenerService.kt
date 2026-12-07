@@ -48,6 +48,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
     private val aiService by lazy { DenChatAiService() }
     private val replyMutex = Mutex()
     private val lastReplyBySender = ConcurrentHashMap<String, Long>()
+    private val lastProcessedByThread = ConcurrentHashMap<String, Pair<String, Long>>()
     private val processedMessageFingerprints = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
@@ -137,11 +138,17 @@ class DenChatNotificationListenerService : NotificationListenerService() {
 
         val now = System.currentTimeMillis()
         val mediaUriKey = latestExtracted?.mediaUri?.toString().orEmpty()
-        val fingerprint = "$threadKey|$messageText|$mediaUriKey|${sbn.postTime}"
+        val msgTimestamp = latestExtracted?.threadMessage?.timestampMs ?: 0L
+        val fingerprint = "$threadKey|$messageText|$mediaUriKey|$msgTimestamp"
         if (processedMessageFingerprints.putIfAbsent(fingerprint, now) != null) return
         if (processedMessageFingerprints.size > 150) {
             val cutoff = now - 5 * 60_000L
             processedMessageFingerprints.entries.removeIf { it.value < cutoff }
+        }
+
+        val lastHandled = lastProcessedByThread[threadKey]
+        if (lastHandled != null && lastHandled.first == messageText && (now - lastHandled.second) < 20_000L) {
+            return
         }
 
         val cooldownMs = settings.cooldownSeconds * 1000L
@@ -150,6 +157,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
             return
         }
         lastReplyBySender[threadKey] = now
+        lastProcessedByThread[threadKey] = messageText to now
 
         val profile = AutoReplyPreferences.loadActiveProfile(this)
         val isStickerOrMedia = latestExtracted?.mediaUri != null ||
@@ -447,6 +455,12 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         val lowerSender = sender.lowercase()
         return lowerMsg.contains("checking for new messages") ||
             (lowerMsg.contains("new messages") && lowerMsg.contains("chats")) ||
-            (lowerSender == "whatsapp" && lowerMsg.contains("messages from"))
+            (lowerSender == "whatsapp" && lowerMsg.contains("messages from")) ||
+            lowerMsg.contains("missed voice call") ||
+            lowerMsg.contains("missed video call") ||
+            lowerMsg.contains("simu iliyokosa") ||
+            lowerMsg.contains("waiting for this message") ||
+            lowerMsg.contains("this message was deleted") ||
+            lowerMsg.contains("ujumbe huu ulifutwa")
     }
 }

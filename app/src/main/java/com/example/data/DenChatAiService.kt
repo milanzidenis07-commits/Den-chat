@@ -152,12 +152,16 @@ class DenChatAiService {
             if (!isAppCheckError(e)) throw e
             val appContext = FirebaseApp.getInstance().applicationContext
             val health = checkAppCheckHealth(appContext)
-            val detail = if (!health.isValid) {
-                health.detail
-            } else {
-                e.localizedMessage ?: "Firebase App Check token imekataliwa."
+            if (health.isValid) {
+                return runPrimaryThenFallback(
+                    primary,
+                    fallback,
+                    primaryTimeoutMs,
+                    fallbackTimeoutMs,
+                    block
+                )
             }
-            throw IllegalStateException(detail, e)
+            throw IllegalStateException(health.detail, e)
         }
     }
 
