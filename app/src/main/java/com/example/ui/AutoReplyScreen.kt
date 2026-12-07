@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GroupOff
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -45,13 +44,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,11 +63,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
 import com.example.data.UserProfile
-import com.example.security.appCheckStatusFlow
-import com.example.security.checkAppCheckHealth
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,18 +76,15 @@ fun AutoReplyScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
 
     val settings by AutoReplyPreferences.observeSettings(context)
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readSettings(context))
     val logs by AutoReplyPreferences.observeLogs(context)
         .collectAsStateWithLifecycle(initialValue = AutoReplyPreferences.readLogs(context))
-    val appCheckStatus by appCheckStatusFlow.collectAsStateWithLifecycle()
 
     var hasListenerAccess by remember {
         mutableStateOf(AutoReplyPreferences.isNotificationListenerEnabled(context))
     }
-    var checkingAppCheck by remember { mutableStateOf(false) }
     var ruleDraft by remember(settings.customRule) { mutableStateOf(settings.customRule) }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -277,60 +266,6 @@ fun AutoReplyScreen(
                         },
                         testTag = "autoreply_master_switch",
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = when {
-                                appCheckStatus?.isValid == true -> MaterialTheme.colorScheme.secondary
-                                appCheckStatus?.isValid == false -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = when {
-                                checkingAppCheck -> "Inakagua ulinzi wa AI..."
-                                appCheckStatus?.isValid == true -> "Ulinzi wa AI (App Check): Uko tayari"
-                                appCheckStatus?.isValid == false -> "Ulinzi wa AI: ${appCheckStatus?.detail}"
-                                else -> "Ulinzi wa AI: Tayari kwa matumizi"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (appCheckStatus?.isValid == false) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            enabled = !checkingAppCheck,
-                            onClick = {
-                                scope.launch {
-                                    checkingAppCheck = true
-                                    val status = withContext(Dispatchers.IO) {
-                                        checkAppCheckHealth(context)
-                                    }
-                                    checkingAppCheck = false
-                                    onShowMessage(
-                                        if (status.isValid) {
-                                            "Ulinzi wa AI uko tayari kwa Auto-Reply!"
-                                        } else {
-                                            status.detail
-                                        }
-                                    )
-                                }
-                            },
-                            modifier = Modifier.testTag("check_appcheck_status_button"),
-                        ) {
-                            Text("Kagua")
-                        }
-                    }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

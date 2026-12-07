@@ -3,8 +3,6 @@ package com.example.data
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.security.checkAppCheckHealth
-import com.example.security.markAppCheckHealthy
-import com.example.security.reportAppCheckIssue
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -20,7 +18,6 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
@@ -142,15 +139,13 @@ class DenChatAiService {
         block: suspend (GenerativeModel) -> T,
     ): T {
         return try {
-            val result = runPrimaryThenFallback(
+            runPrimaryThenFallback(
                 primary,
                 fallback,
                 primaryTimeoutMs,
                 fallbackTimeoutMs,
                 block
             )
-            markAppCheckHealthy()
-            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -162,7 +157,6 @@ class DenChatAiService {
             } else {
                 e.localizedMessage ?: "Firebase App Check token imekataliwa."
             }
-            reportAppCheckIssue(detail)
             throw IllegalStateException(detail, e)
         }
     }

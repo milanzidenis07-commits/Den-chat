@@ -23,6 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -44,6 +46,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val aiService by lazy { DenChatAiService() }
+    private val replyMutex = Mutex()
     private val lastReplyBySender = ConcurrentHashMap<String, Long>()
     private val processedMessageFingerprints = ConcurrentHashMap<String, Long>()
 
@@ -177,18 +180,65 @@ class DenChatNotificationListenerService : NotificationListenerService() {
             .map { it.isFromMe to it.text }
 
         serviceScope.launch {
-            try {
-                val aiReply = aiService.generateQuickAutoReply(
-                    profile = profile,
-                    channelLabel = channelLabel,
-                    senderName = sender,
-                    conversationHistory = historyTurns,
-                    latestIncomingMessage = messageText,
-                    extraRule = settings.customRule,
-                    mediaBitmap = mediaBitmap,
-                    isStickerOrMedia = isStickerOrMedia,
-                )
-                if (aiReply.isBlank()) {
+            replyMutex.withLock {
+                try {
+                    val aiReply = aiService.generateQuickAutoReply(
+                        profile = profile,
+                        channelLabel = channelLabel,
+                        senderName = sender,
+                        conversationHistory = historyTurns,
+                        latestIncomingMessage = messageText,
+                        extraRule = settings.customRule,
+                        mediaBitmap = mediaBitmap,
+                        isStickerOrMedia = isStickerOrMedia,
+                    )
+                    if (aiReply.isBlank()) {
+                        AutoReplyPreferences.appendLog(
+                            this@DenChatNotificationListenerService,
+                            AutoReplyLogEntry(
+                                id = UUID.randomUUID().toString(),
+                                channel = channelLabel,
+                                sender = sender,
+                                incomingText = logIncomingLabel,
+                                replyText = "",
+                                success = false,
+                                errorNote = "AI hakurudisha jibu.",
+                            )
+                        )
+                        return@withLock
+                    }
+
+                    val replyIntent = Intent()
+                    val bundle = Bundle()
+                    for (input in remoteInputs) {
+                        bundle.putCharSequence(input.resultKey, aiReply)
+                    }
+                    RemoteInput.addResultsToIntent(remoteInputs, replyIntent, bundle)
+                    replyAction.actionIntent.send(this@DenChatNotificationListenerService, 0, replyIntent)
+
+                    AutoReplyPreferences.appendMessageToThread(
+                        context = this@DenChatNotificationListenerService,
+                        threadKey = threadKey,
+                        message = ThreadMessage(
+                            isFromMe = true,
+                            text = aiReply,
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                    )
+
+                    AutoReplyPreferences.appendLog(
+                        this@DenChatNotificationListenerService,
+                        AutoReplyLogEntry(
+                            id = UUID.randomUUID().toString(),
+                            channel = channelLabel,
+                            sender = sender,
+                            incomingText = logIncomingLabel,
+                            replyText = aiReply,
+                            success = true,
+                        )
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Auto-reply failed for $channelLabel ($sender)", e)
                     AutoReplyPreferences.appendLog(
                         this@DenChatNotificationListenerService,
                         AutoReplyLogEntry(
@@ -198,55 +248,10 @@ class DenChatNotificationListenerService : NotificationListenerService() {
                             incomingText = logIncomingLabel,
                             replyText = "",
                             success = false,
-                            errorNote = "AI hakurudisha jibu.",
+                            errorNote = e.localizedMessage ?: "Imeshindikana kutuma jibu.",
                         )
                     )
-                    return@launch
                 }
-
-                val replyIntent = Intent()
-                val bundle = Bundle()
-                for (input in remoteInputs) {
-                    bundle.putCharSequence(input.resultKey, aiReply)
-                }
-                RemoteInput.addResultsToIntent(remoteInputs, replyIntent, bundle)
-                replyAction.actionIntent.send(this@DenChatNotificationListenerService, 0, replyIntent)
-
-                AutoReplyPreferences.appendMessageToThread(
-                    context = this@DenChatNotificationListenerService,
-                    threadKey = threadKey,
-                    message = ThreadMessage(
-                        isFromMe = true,
-                        text = aiReply,
-                        timestampMs = System.currentTimeMillis(),
-                    ),
-                )
-
-                AutoReplyPreferences.appendLog(
-                    this@DenChatNotificationListenerService,
-                    AutoReplyLogEntry(
-                        id = UUID.randomUUID().toString(),
-                        channel = channelLabel,
-                        sender = sender,
-                        incomingText = logIncomingLabel,
-                        replyText = aiReply,
-                        success = true,
-                    )
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Auto-reply failed for $channelLabel ($sender)", e)
-                AutoReplyPreferences.appendLog(
-                    this@DenChatNotificationListenerService,
-                    AutoReplyLogEntry(
-                        id = UUID.randomUUID().toString(),
-                        channel = channelLabel,
-                        sender = sender,
-                        incomingText = logIncomingLabel,
-                        replyText = "",
-                        success = false,
-                        errorNote = e.localizedMessage ?: "Imeshindikana kutuma jibu.",
-                    )
-                )
             }
         }
     }

@@ -11,9 +11,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
@@ -41,9 +38,6 @@ private val checkMutex = Mutex()
 @Volatile
 private var providerInstalled = false
 
-private val _appCheckStatusFlow = MutableStateFlow<AppCheckTokenStatus?>(null)
-val appCheckStatusFlow: StateFlow<AppCheckTokenStatus?> = _appCheckStatusFlow.asStateFlow()
-
 private fun resolveRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
         RECAPTCHA_SITE_KEY_RES,
@@ -68,7 +62,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
 
             val appCheck = FirebaseAppCheck.getInstance()
-            appCheck.setTokenAutoRefreshEnabled(true)
+            // Disable background auto-refresh timers so idle NotificationListenerService
+            // never polls reCAPTCHA in the background when no messages are being sent.
+            appCheck.setTokenAutoRefreshEnabled(false)
 
             if (BuildConfig.DEBUG) {
                 val persistenceKey = FirebaseApp.getInstance().persistenceKey
@@ -131,20 +127,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             Log.e(TAG, "Failed to initialize Firebase App Check", e)
         }
     }
-}
-
-fun markAppCheckHealthy() {
-    _appCheckStatusFlow.value = AppCheckTokenStatus(
-        isValid = true,
-        detail = "Ulinzi wa AI uko tayari",
-    )
-}
-
-fun reportAppCheckIssue(detail: String) {
-    _appCheckStatusFlow.value = AppCheckTokenStatus(
-        isValid = false,
-        detail = detail,
-    )
 }
 
 private fun parseJwtExpirationMs(token: String): Long? {
@@ -210,7 +192,7 @@ private fun formatAppCheckErrorDetail(rawError: String): String {
     val lower = rawError.lowercase()
     return when {
         "too many attempts" in lower || "too many requests" in lower || "429" in lower ->
-            "Google reCAPTCHA ilipata maombi mengi awali (Too many attempts). Subiri kidogo bila kubofya tena mfululizo."
+            "Uthibitisho wa Google umezuiwa kwa muda kwenye IP/mtandao huu (Too many attempts). Zima Wi-Fi ujaribu Mobile Data (4G) au jaribu baadaye."
         "network" in lower || "timeout" in lower || "timed out" in lower || "unable to resolve" in lower ->
             "Mtandao haupo imara kwa muda huu (Network Error)."
         else -> rawError.ifBlank { "Uthibitisho wa App Check umeshindikana." }
@@ -218,20 +200,17 @@ private fun formatAppCheckErrorDetail(rawError: String): String {
 }
 
 /**
- * Performs a single non-forced check using Firebase SDK's native token cache.
- * Never installs loops or forced refreshes that can trigger Google rate limits.
+ * Inspects App Check state once on failure without triggering forced refreshes.
  */
 suspend fun checkAppCheckHealth(context: Context): AppCheckTokenStatus = checkMutex.withLock {
     val appContext = context.applicationContext ?: context
     configureAppCheck(appContext, null)
 
     if (!isNetworkReady(appContext)) {
-        val status = AppCheckTokenStatus(
+        return@withLock AppCheckTokenStatus(
             isValid = false,
             detail = "Hakuna intaneti sasa hivi. Washa Wi-Fi au Data kisha ujaribu.",
         )
-        _appCheckStatusFlow.value = status
-        return@withLock status
     }
 
     return@withLock try {
@@ -240,29 +219,23 @@ suspend fun checkAppCheckHealth(context: Context): AppCheckTokenStatus = checkMu
             .await()
         val token = result.token
         if (isValidAppCheckJwt(token)) {
-            val status = AppCheckTokenStatus(
+            AppCheckTokenStatus(
                 isValid = true,
-                detail = "Ulinzi wa AI uko tayari",
+                detail = "OK",
                 expiresAtMs = parseJwtExpirationMs(token),
             )
-            _appCheckStatusFlow.value = status
-            status
         } else {
             val raw = decodeAppCheckDummyError(token) ?: "Tokeni si halali"
-            val status = AppCheckTokenStatus(
+            AppCheckTokenStatus(
                 isValid = false,
                 detail = formatAppCheckErrorDetail(raw),
             )
-            _appCheckStatusFlow.value = status
-            status
         }
     } catch (e: Exception) {
         val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-        val status = AppCheckTokenStatus(
+        AppCheckTokenStatus(
             isValid = false,
             detail = formatAppCheckErrorDetail(raw),
         )
-        _appCheckStatusFlow.value = status
-        status
     }
 }
