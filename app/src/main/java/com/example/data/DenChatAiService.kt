@@ -2,7 +2,8 @@ package com.example.data
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.example.security.checkAppCheckHealth
+import com.example.security.formatAiFailureMessage
+import com.example.security.isAppCheckOrAttestationError
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -107,15 +108,18 @@ class DenChatAiService {
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
+        if (isAppCheckOrAttestationError(e)) {
+            return false
+        }
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
         if (generateSequence<Throwable>(e) { it.cause }.any { it is java.io.IOException }) {
-            return !isAppCheckError(e)
+            return true
         }
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
                 return false
             }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
@@ -123,13 +127,6 @@ class DenChatAiService {
         }
         return false
     }
-
-    private fun isAppCheckError(e: Throwable): Boolean =
-        generateSequence(e) { it.cause }
-            .any { cause ->
-                val msg = cause.message.orEmpty().lowercase()
-                "app check" in msg || "appcheck" in msg
-            }
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
@@ -146,22 +143,15 @@ class DenChatAiService {
                 fallbackTimeoutMs,
                 block
             )
+        } catch (e: TimeoutCancellationException) {
+            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isAppCheckError(e)) throw e
+            Log.e(TAG, "Firebase AI request failed", e)
             val appContext = FirebaseApp.getInstance().applicationContext
-            val health = checkAppCheckHealth(appContext)
-            if (health.isValid) {
-                return runPrimaryThenFallback(
-                    primary,
-                    fallback,
-                    primaryTimeoutMs,
-                    fallbackTimeoutMs,
-                    block
-                )
-            }
-            throw IllegalStateException(health.detail, e)
+            val formatted = formatAiFailureMessage(appContext, e)
+            throw IllegalStateException(formatted, e)
         }
     }
 

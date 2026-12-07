@@ -4,17 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.tasks.await
-import org.json.JSONObject
 
 private const val TAG = "AppCheckInit"
 
@@ -24,16 +19,8 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 private const val META_PREFS_NAME = "denchat_appcheck_meta"
 private const val META_INTENT_TOKEN_SET = "intent_debug_token_set"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
-private const val TOKEN_EXPIRY_SAFETY_MARGIN_MS = 15_000L
-
-data class AppCheckTokenStatus(
-    val isValid: Boolean,
-    val detail: String,
-    val expiresAtMs: Long? = null,
-)
 
 private val appCheckLock = Any()
-private val checkMutex = Mutex()
 
 @Volatile
 private var providerInstalled = false
@@ -129,52 +116,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-private fun parseJwtExpirationMs(token: String): Long? {
-    val parts = token.split('.')
-    if (parts.size != 3) return null
-    return try {
-        val payloadJson = String(
-            Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
-            Charsets.UTF_8,
-        )
-        val expSec = JSONObject(payloadJson).optLong("exp", 0L)
-        if (expSec > 0L) expSec * 1000L else null
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun isValidAppCheckJwt(token: String): Boolean {
-    if (token.isBlank() || token.length < 80) return false
-    val parts = token.split('.')
-    if (parts.size != 3 || parts.any { it.isBlank() }) return false
-    if (decodeAppCheckDummyError(token) != null) return false
-    val expMs = parseJwtExpirationMs(token)
-    if (expMs != null && expMs <= System.currentTimeMillis() + TOKEN_EXPIRY_SAFETY_MARGIN_MS) {
-        return false
-    }
-    return true
-}
-
-private fun decodeAppCheckDummyError(token: String): String? {
-    if (token.isBlank() || token.count { it == '.' } >= 2) return null
-    return try {
-        val decoded = String(
-            Base64.decode(token, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
-            Charsets.UTF_8,
-        )
-        if (decoded.trim().startsWith("{")) {
-            val json = JSONObject(decoded)
-            json.optString("error").takeIf { it.isNotBlank() } ?: decoded
-        } else {
-            null
-        }
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun isNetworkReady(context: Context): Boolean {
+fun isNetworkReady(context: Context): Boolean {
     return try {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return true
@@ -188,54 +130,47 @@ private fun isNetworkReady(context: Context): Boolean {
     }
 }
 
-private fun formatAppCheckErrorDetail(rawError: String): String {
-    val lower = rawError.lowercase()
-    return when {
-        "too many attempts" in lower || "too many requests" in lower || "429" in lower ->
-            "Uthibitisho wa Google umezuiwa kwa muda (Too many attempts). Subiri muda mfupi ili huduma iruhusu maombi mapya."
-        "network" in lower || "timeout" in lower || "timed out" in lower || "unable to resolve" in lower ->
-            "Mtandao haupo imara kwa muda huu (Network Error)."
-        else -> rawError.ifBlank { "Uthibitisho wa App Check umeshindikana." }
-    }
-}
-
-/**
- * Inspects App Check state once on failure without triggering forced refreshes.
- */
-suspend fun checkAppCheckHealth(context: Context): AppCheckTokenStatus = checkMutex.withLock {
-    val appContext = context.applicationContext ?: context
-    configureAppCheck(appContext, null)
-
-    if (!isNetworkReady(appContext)) {
-        return@withLock AppCheckTokenStatus(
-            isValid = false,
-            detail = "Hakuna intaneti sasa hivi. Washa Wi-Fi au Data kisha ujaribu.",
-        )
-    }
-
-    return@withLock try {
-        val result = FirebaseAppCheck.getInstance()
-            .getAppCheckToken(false)
-            .await()
-        val token = result.token
-        if (isValidAppCheckJwt(token)) {
-            AppCheckTokenStatus(
-                isValid = true,
-                detail = "OK",
-                expiresAtMs = parseJwtExpirationMs(token),
-            )
-        } else {
-            val raw = decodeAppCheckDummyError(token) ?: "Tokeni si halali"
-            AppCheckTokenStatus(
-                isValid = false,
-                detail = formatAppCheckErrorDetail(raw),
-            )
+fun isAppCheckOrAttestationError(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }
+        .any { cause ->
+            val msg = cause.message.orEmpty().lowercase()
+            "app check" in msg ||
+                "appcheck" in msg ||
+                "attestation" in msg ||
+                "too many attempts" in msg ||
+                Regex("\\b403\\b").containsMatchIn(msg)
         }
-    } catch (e: Exception) {
-        val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-        AppCheckTokenStatus(
-            isValid = false,
-            detail = formatAppCheckErrorDetail(raw),
-        )
+
+fun formatAiFailureMessage(context: Context, error: Throwable): String {
+    val appContext = context.applicationContext ?: context
+    if (!isNetworkReady(appContext)) {
+        return "Hakuna intaneti sasa hivi. Washa Wi-Fi au Data kisha ujaribu."
+    }
+
+    val messages = generateSequence(error) { it.cause }
+        .mapNotNull { it.message?.trim()?.takeIf { msg -> msg.isNotEmpty() } }
+        .toList()
+    val combinedLower = messages.joinToString(" | ").lowercase()
+    val primaryMsg = messages.firstOrNull().orEmpty()
+
+    return when {
+        "app attestation failed" in combinedLower ||
+            ("403" in combinedLower && "attestation" in combinedLower) ->
+            "Uthibitisho wa App Check umekataliwa na seva (403 App attestation failed)."
+
+        "too many attempts" in combinedLower || "too many requests" in combinedLower ->
+            "Uthibitisho wa Google umezuiwa kwa muda (Too many attempts). Subiri dakika 1–2 bila kutuma meseji kisha ujaribu tena."
+
+        "app check" in combinedLower || "appcheck" in combinedLower || Regex("\\b403\\b").containsMatchIn(combinedLower) ->
+            "Uthibitisho wa App Check umeshindikana: ${primaryMsg.ifBlank { "HTTP 403" }}"
+
+        generateSequence(error) { it.cause }.any { it is java.io.IOException } ||
+            "unable to resolve" in combinedLower ||
+            "network" in combinedLower ||
+            "timeout" in combinedLower ||
+            "timed out" in combinedLower ->
+            "Mtandao haupo imara kwa muda huu (Network Error). Jaribu tena."
+
+        else -> primaryMsg.ifBlank { "Hitilafu imetokea wakati wa kujibu." }
     }
 }
