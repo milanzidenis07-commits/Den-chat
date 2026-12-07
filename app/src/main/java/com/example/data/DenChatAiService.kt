@@ -1,181 +1,295 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
-import com.example.security.formatAiFailureMessage
-import com.example.security.isAppCheckOrAttestationError
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 
 class DenChatAiService {
 
     companion object {
         private const val TAG = "DenChatAiService"
+        private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
         private const val FALLBACK_MODEL = "gemini-4-hydrogen"
         private const val VISION_PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val VISION_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        private const val THINKING_MINIMAL = "MINIMAL"
+        private const val THINKING_LOW = "LOW"
         private const val PRIMARY_TIMEOUT_MS = 18_000L
         private const val FALLBACK_TIMEOUT_MS = 30_000L
         private const val VISION_PRIMARY_TIMEOUT_MS = 25_000L
         private const val VISION_FALLBACK_TIMEOUT_MS = 35_000L
-
-        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-            "unavailable",
-            "overloaded",
-            "high demand",
-            "resource exhausted",
-            "resource_exhausted",
-            "quota",
-            "rate limit",
-            "too many requests",
-            "deadline exceeded",
-        )
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 
-    private data class ModelPair(
-        val personaKey: String,
-        val primary: GenerativeModel,
-        val fallback: GenerativeModel,
-        val visionPrimary: GenerativeModel,
-        val visionFallback: GenerativeModel,
+    private class GeminiApiKeyMissingException(message: String) : IllegalStateException(message)
+
+    private class GeminiHttpException(
+        val statusCode: Int,
+        val rawMessage: String,
+    ) : IllegalStateException("HTTP $statusCode: $rawMessage")
+
+    private data class ContentTurn(
+        val role: String,
+        val text: String,
+        val bitmap: Bitmap? = null,
     )
 
-    private var cachedModels: ModelPair? = null
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
-    private fun buildPersonaKey(profile: UserProfile, timeContext: LocalTimeContext): String =
-        listOf(
-            profile.displayName,
-            profile.userGender,
-            profile.aiCompanionGender,
-            profile.aiTone,
-            profile.language,
-            profile.customPersonaNote,
-            timeContext.dayNameSw,
-            timeContext.clock24h,
-        ).joinToString("|")
-
-    private fun createModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemInstructionText: String,
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        },
-        systemInstruction = content {
-            text(systemInstructionText)
+    private fun requireGeminiApiKey(): String {
+        val key = BuildConfig.GEMINI_API_KEY.trim()
+        if (key.isBlank() || key == "YOUR_GEMINI_API_KEY") {
+            throw GeminiApiKeyMissingException(
+                "GEMINI_API_KEY haijawekwa. Weka key yako kwenye Secrets panel ya AI Studio (au GitHub Secrets) kisha ujenge upya."
+            )
         }
-    )
-
-    private fun getModelsForProfile(profile: UserProfile): ModelPair {
-        val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
-        val key = buildPersonaKey(profile, timeContext)
-        val existing = cachedModels
-        if (existing != null && existing.personaKey == key) {
-            return existing
-        }
-        val instruction = GenderPersonaPromptBuilder.buildSystemInstruction(profile, timeContext)
-        val created = ModelPair(
-            personaKey = key,
-            primary = createModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, instruction),
-            fallback = createModel(FALLBACK_MODEL, ThinkingLevel.LOW, instruction),
-            visionPrimary = createModel(VISION_PRIMARY_MODEL, ThinkingLevel.LOW, instruction),
-            visionFallback = createModel(VISION_FALLBACK_MODEL, ThinkingLevel.MINIMAL, instruction),
-        )
-        cachedModels = created
-        return created
+        return key
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
-        if (isAppCheckOrAttestationError(e)) {
-            return false
-        }
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (generateSequence<Throwable>(e) { it.cause }.any { it is java.io.IOException }) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        if (e is GeminiApiKeyMissingException) return false
+        if (e is IOException) return true
+        if (e is GeminiHttpException) {
+            return e.statusCode == 404 || e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504
         }
         return false
     }
 
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
-        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
-        block: suspend (GenerativeModel) -> T,
-    ): T {
-        return try {
-            runPrimaryThenFallback(
-                primary,
-                fallback,
-                primaryTimeoutMs,
-                fallbackTimeoutMs,
-                block
-            )
-        } catch (e: TimeoutCancellationException) {
-            throw e
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Firebase AI request failed", e)
-            val appContext = FirebaseApp.getInstance().applicationContext
-            val formatted = formatAiFailureMessage(appContext, e)
-            throw IllegalStateException(formatted, e)
+    private fun formatFriendlyError(e: Exception): String {
+        return when (e) {
+            is GeminiApiKeyMissingException -> e.message.orEmpty()
+            is GeminiHttpException -> {
+                val lower = e.rawMessage.lowercase()
+                when {
+                    e.statusCode == 401 || e.statusCode == 403 || "api key not valid" in lower ->
+                        "GEMINI_API_KEY si sahihi au imefungiwa (${e.statusCode}). Hakikisha key yako iko sawa."
+                    e.statusCode == 429 || "quota" in lower || "resource_exhausted" in lower ->
+                        "Kiwango cha maombi ya Gemini API kimejaa kwa muda (429 Quota). Subiri kidogo kisha ujaribu tena."
+                    e.statusCode in 500..599 ->
+                        "Huduma ya Gemini ina msongamano kwa sasa (${e.statusCode}). Jaribu tena baada ya sekunde chache."
+                    else -> e.rawMessage.ifBlank { "Hitilafu ya Gemini API (${e.statusCode})." }
+                }
+            }
+            is IOException ->
+                "Mtandao haupo imara au umekatika (Network Error). Angalia Wi-Fi/Data kisha ujaribu tena."
+            else -> e.localizedMessage ?: "Hitilafu imetokea wakati wa kujibu."
         }
     }
 
-    private suspend fun <T> runPrimaryThenFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        primaryTimeoutMs: Long,
-        fallbackTimeoutMs: Long,
-        block: suspend (GenerativeModel) -> T,
+    private suspend fun <T> runWithFallback(
+        primaryModel: String,
+        primaryThinking: String,
+        fallbackModel: String,
+        fallbackThinking: String,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
+        block: suspend (modelName: String, thinkingLevel: String) -> T,
     ): T {
-        try {
-            return withTimeout(primaryTimeoutMs) { block(primary) }
+        val lastPrimaryError: Exception? = try {
+            return withTimeout(primaryTimeoutMs) { block(primaryModel, primaryThinking) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
+            Log.w(TAG, "Primary model $primaryModel timed out after ${primaryTimeoutMs}ms; falling back", e)
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
-                throw e
+                Log.e(TAG, "Non-transient failure on primary model $primaryModel", e)
+                throw IllegalStateException(formatFriendlyError(e), e)
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Log.w(TAG, "Primary model $primaryModel hit transient error; falling back", e)
+            e
         }
-        return withTimeout(fallbackTimeoutMs) { block(fallback) }
+
+        return try {
+            withTimeout(fallbackTimeoutMs) { block(fallbackModel, fallbackThinking) }
+        } catch (e: TimeoutCancellationException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val bestError = if (lastPrimaryError is GeminiHttpException && lastPrimaryError.statusCode == 429) {
+                lastPrimaryError
+            } else {
+                e
+            }
+            Log.e(TAG, "Fallback model $fallbackModel failed", bestError)
+            throw IllegalStateException(formatFriendlyError(bestError), bestError)
+        }
+    }
+
+    private fun encodeBitmapAsJpegBase64(bitmap: Bitmap): String {
+        val stream = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+        return Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun buildRequestJson(
+        systemInstruction: String,
+        turns: List<ContentTurn>,
+        thinkingLevel: String,
+    ): String {
+        val root = JSONObject()
+        root.put(
+            "systemInstruction",
+            JSONObject().put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", systemInstruction))
+            )
+        )
+
+        val contentsArray = JSONArray()
+        for (turn in turns) {
+            val partsArray = JSONArray()
+            if (turn.bitmap != null) {
+                val base64Image = encodeBitmapAsJpegBase64(turn.bitmap)
+                partsArray.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", base64Image)
+                    )
+                )
+            }
+            if (turn.text.isNotEmpty()) {
+                partsArray.put(JSONObject().put("text", turn.text))
+            }
+            contentsArray.put(
+                JSONObject()
+                    .put("role", turn.role)
+                    .put("parts", partsArray)
+            )
+        }
+        root.put("contents", contentsArray)
+
+        root.put(
+            "generationConfig",
+            JSONObject().put(
+                "thinkingConfig",
+                JSONObject().put("thinkingLevel", thinkingLevel)
+            )
+        )
+        return root.toString()
+    }
+
+    private suspend fun streamGenerateContent(
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        systemInstruction: String,
+        turns: List<ContentTurn>,
+        onAccumulatedText: (String) -> Unit,
+    ): String {
+        val payloadJson = buildRequestJson(
+            systemInstruction = systemInstruction,
+            turns = turns,
+            thinkingLevel = thinkingLevel,
+        )
+        val request = Request.Builder()
+            .url("$GEMINI_API_BASE/$modelName:streamGenerateContent?alt=sse")
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json; charset=utf-8")
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val call = httpClient.newCall(request)
+        val cancellationHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            call.cancel()
+        }
+
+        return try {
+            withContext(Dispatchers.IO) {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val rawErr = response.body?.string().orEmpty()
+                        val parsedMsg = extractApiErrorMessage(rawErr)
+                        throw GeminiHttpException(response.code, parsedMsg)
+                    }
+
+                    val body = response.body ?: throw IOException("Empty response body from Gemini API")
+                    val accumulated = StringBuilder()
+                    BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val dataPayload = line.removePrefix("data:").trim()
+                            if (dataPayload.isEmpty() || dataPayload == "[DONE]") continue
+
+                            val delta = extractTextDeltaFromSseJson(dataPayload)
+                            if (delta.isNotEmpty()) {
+                                accumulated.append(delta)
+                                onAccumulatedText(accumulated.toString())
+                            }
+                        }
+                    }
+                    accumulated.toString()
+                }
+            }
+        } finally {
+            cancellationHandle?.dispose()
+        }
+    }
+
+    private fun extractApiErrorMessage(rawBody: String): String {
+        if (rawBody.isBlank()) return ""
+        return try {
+            val root = JSONObject(rawBody)
+            root.optJSONObject("error")?.optString("message").orEmpty().ifBlank { rawBody.take(240) }
+        } catch (_: Exception) {
+            rawBody.take(240)
+        }
+    }
+
+    private fun extractTextDeltaFromSseJson(jsonString: String): String {
+        return try {
+            val root = JSONObject(jsonString)
+            val candidates = root.optJSONArray("candidates") ?: return ""
+            if (candidates.length() == 0) return ""
+            val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return ""
+            val parts = content.optJSONArray("parts") ?: return ""
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val text = part.optString("text", "")
+                if (text.isNotEmpty()) {
+                    sb.append(text)
+                }
+            }
+            sb.toString()
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun emojiDirectiveText(senderHasEmoji: Boolean, sampleEmojis: String): String =
@@ -192,58 +306,70 @@ class DenChatAiService {
         mediaBitmap: Bitmap? = null,
         onStreamChunk: (String) -> Unit,
     ): String {
-        val models = getModelsForProfile(profile)
-        val recentHistory: List<Content> = historyMessages
+        val apiKey = requireGeminiApiKey()
+        val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
+        val systemInstruction = GenderPersonaPromptBuilder.buildSystemInstruction(profile, timeContext)
+
+        val recentHistory = historyMessages
             .takeLast(12)
             .filter { it.text.isNotBlank() }
             .map { msg ->
                 val role = if (msg.resolvedSender() == MessageSender.USER) "user" else "model"
-                content(role) { text(msg.text) }
+                ContentTurn(role = role, text = msg.text)
             }
 
         val senderHasEmoji = EmojiMirrorHelper.hasUserTypedEmoji(userMessage)
         val emojiSample = EmojiMirrorHelper.extractEmojis(userMessage)
         val emojiDirective = emojiDirectiveText(senderHasEmoji, emojiSample)
 
-        val outgoingContent = content("user") {
+        val bodyPrompt = buildString {
             if (mediaBitmap != null) {
-                image(mediaBitmap)
-            }
-            val bodyPrompt = buildString {
-                if (mediaBitmap != null) {
-                    appendLine("Mtumiaji ametuma STICKER au PICHA hii. Ifungue, itafsiri kulingana na maudhui yake (sura, vitendo, hisia, au maandishi yaliyoandikwa juu yake), na ujibu kiasili kulingana na muhusika wako.")
-                    if (userMessage.isNotBlank()) {
-                        appendLine("Ujumbe wa ziada kutoka kwa mtumiaji: $userMessage")
-                    }
-                } else {
-                    appendLine(userMessage)
+                appendLine("Mtumiaji ametuma STICKER au PICHA hii. Ifungue, itafsiri kulingana na maudhui yake (sura, vitendo, hisia, au maandishi yaliyoandikwa juu yake), na ujibu kiasili kulingana na muhusika wako.")
+                if (userMessage.isNotBlank()) {
+                    appendLine("Ujumbe wa ziada kutoka kwa mtumiaji: $userMessage")
                 }
-                append("[$emojiDirective]")
-            }.trim()
-            text(bodyPrompt)
-        }
+            } else {
+                appendLine(userMessage)
+            }
+            append("[$emojiDirective]")
+        }.trim()
 
-        val primary = if (mediaBitmap != null) models.visionPrimary else models.primary
-        val fallback = if (mediaBitmap != null) models.visionFallback else models.fallback
+        val allTurns = recentHistory + ContentTurn(
+            role = "user",
+            text = bodyPrompt,
+            bitmap = mediaBitmap,
+        )
+
+        val primary = if (mediaBitmap != null) VISION_PRIMARY_MODEL else PRIMARY_MODEL
+        val primaryThinking = if (mediaBitmap != null) THINKING_LOW else THINKING_MINIMAL
+        val fallback = if (mediaBitmap != null) VISION_FALLBACK_MODEL else FALLBACK_MODEL
+        val fallbackThinking = if (mediaBitmap != null) THINKING_MINIMAL else THINKING_LOW
         val pTimeout = if (mediaBitmap != null) VISION_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
         val fTimeout = if (mediaBitmap != null) VISION_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
 
-        val rawReply = runWithFallback(primary, fallback, pTimeout, fTimeout) { model ->
-            val chat = model.startChat(history = recentHistory)
-            val accumulatedText = StringBuilder()
-            chat.sendMessageStream(outgoingContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulatedText.append(delta)
+        val rawReply = runWithFallback(
+            primaryModel = primary,
+            primaryThinking = primaryThinking,
+            fallbackModel = fallback,
+            fallbackThinking = fallbackThinking,
+            primaryTimeoutMs = pTimeout,
+            fallbackTimeoutMs = fTimeout,
+        ) { modelName, thinkingLevel ->
+            streamGenerateContent(
+                apiKey = apiKey,
+                modelName = modelName,
+                thinkingLevel = thinkingLevel,
+                systemInstruction = systemInstruction,
+                turns = allTurns,
+                onAccumulatedText = { accumulated ->
                     onStreamChunk(
                         EmojiMirrorHelper.enforceEmojiMirror(
-                            reply = accumulatedText.toString(),
+                            reply = accumulated,
                             allowEmojis = senderHasEmoji,
                         )
                     )
                 }
-            }
-            accumulatedText.toString()
+            )
         }
         return EmojiMirrorHelper.enforceEmojiMirror(rawReply, allowEmojis = senderHasEmoji)
     }
@@ -333,6 +459,7 @@ class DenChatAiService {
         mediaBitmap: Bitmap? = null,
         isStickerOrMedia: Boolean = false,
     ): String {
+        val apiKey = requireGeminiApiKey()
         val timeContext = GenderPersonaPromptBuilder.currentLocalTimeContext()
         val senderHasEmoji = EmojiMirrorHelper.hasUserTypedEmoji(latestIncomingMessage)
         val sampleEmojis = EmojiMirrorHelper.extractEmojis(latestIncomingMessage)
@@ -349,50 +476,52 @@ class DenChatAiService {
             isStickerHintOnly = isStickerOrMedia && mediaBitmap == null,
         )
 
-        val primaryModelName = if (mediaBitmap != null) VISION_PRIMARY_MODEL else PRIMARY_MODEL
-        val primaryThinking = if (mediaBitmap != null) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
-        val fallbackModelName = if (mediaBitmap != null) VISION_FALLBACK_MODEL else FALLBACK_MODEL
-        val fallbackThinking = if (mediaBitmap != null) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
-
-        val primary = createModel(primaryModelName, primaryThinking, instruction)
-        val fallback = createModel(fallbackModelName, fallbackThinking, instruction)
-
-        val historyContents: List<Content> = conversationHistory
+        val historyTurns = conversationHistory
             .takeLast(14)
             .filter { it.second.isNotBlank() }
             .map { (isFromMe, text) ->
                 val role = if (isFromMe) "model" else "user"
-                content(role) { text(text) }
+                ContentTurn(role = role, text = text)
             }
 
-        val incomingContent = content("user") {
-            if (mediaBitmap != null) {
-                image(mediaBitmap)
-            }
-            val promptText = when {
-                mediaBitmap != null && EmojiMirrorHelper.isStickerPlaceholderText(latestIncomingMessage) ->
-                    "Nimetuma sticker hii (angalia picha). Jibu kutokana na maudhui yake."
-                mediaBitmap != null ->
-                    "Nimetuma picha/sticker hii pamoja na ujumbe: $latestIncomingMessage"
-                else ->
-                    latestIncomingMessage
-            }
-            text(promptText)
+        val promptText = when {
+            mediaBitmap != null && EmojiMirrorHelper.isStickerPlaceholderText(latestIncomingMessage) ->
+                "Nimetuma sticker hii (angalia picha). Jibu kutokana na maudhui yake."
+            mediaBitmap != null ->
+                "Nimetuma picha/sticker hii pamoja na ujumbe: $latestIncomingMessage"
+            else ->
+                latestIncomingMessage
         }
 
+        val allTurns = historyTurns + ContentTurn(
+            role = "user",
+            text = promptText,
+            bitmap = mediaBitmap,
+        )
+
+        val primaryModelName = if (mediaBitmap != null) VISION_PRIMARY_MODEL else PRIMARY_MODEL
+        val primaryThinking = if (mediaBitmap != null) THINKING_LOW else THINKING_MINIMAL
+        val fallbackModelName = if (mediaBitmap != null) VISION_FALLBACK_MODEL else FALLBACK_MODEL
+        val fallbackThinking = if (mediaBitmap != null) THINKING_MINIMAL else THINKING_LOW
         val pTimeout = if (mediaBitmap != null) VISION_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
         val fTimeout = if (mediaBitmap != null) VISION_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
 
-        val rawReply = runWithFallback(primary, fallback, pTimeout, fTimeout) { model ->
-            val chat = model.startChat(history = historyContents)
-            val buffer = StringBuilder()
-            chat.sendMessageStream(incomingContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
-                }
-            }
-            buffer.toString().trim().removeSurrounding("\"")
+        val rawReply = runWithFallback(
+            primaryModel = primaryModelName,
+            primaryThinking = primaryThinking,
+            fallbackModel = fallbackModelName,
+            fallbackThinking = fallbackThinking,
+            primaryTimeoutMs = pTimeout,
+            fallbackTimeoutMs = fTimeout,
+        ) { modelName, thinkingLevel ->
+            streamGenerateContent(
+                apiKey = apiKey,
+                modelName = modelName,
+                thinkingLevel = thinkingLevel,
+                systemInstruction = instruction,
+                turns = allTurns,
+                onAccumulatedText = { /* Auto-reply sends complete reply */ },
+            ).trim().removeSurrounding("\"")
         }
 
         return EmojiMirrorHelper.enforceEmojiMirror(rawReply, allowEmojis = senderHasEmoji)

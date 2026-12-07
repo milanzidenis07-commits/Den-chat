@@ -17,7 +17,6 @@ import androidx.core.app.Person
 import androidx.core.os.BundleCompat
 import com.example.data.DenChatAiService
 import com.example.data.EmojiMirrorHelper
-import com.example.security.configureAppCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,7 +52,6 @@ class DenChatNotificationListenerService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
-        configureAppCheck(this, null)
     }
 
     override fun onDestroy() {

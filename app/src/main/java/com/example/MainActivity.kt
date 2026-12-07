@@ -60,7 +60,6 @@ import com.example.autoreply.AutoReplyPreferences
 import com.example.data.DenChatAiService
 import com.example.data.DenChatRepository
 import com.example.data.UserProfile
-import com.example.security.configureAppCheck
 import com.example.ui.ActivationScreen
 import com.example.ui.AutoReplyScreen
 import com.example.ui.ChatScreen
@@ -101,9 +100,6 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure Firebase App Check with launch intent before rendering UI or creating ViewModels
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
