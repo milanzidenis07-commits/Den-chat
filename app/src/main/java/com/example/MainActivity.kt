@@ -60,9 +60,7 @@ import com.example.autoreply.AutoReplyPreferences
 import com.example.data.DenChatAiService
 import com.example.data.DenChatRepository
 import com.example.data.UserProfile
-import androidx.lifecycle.lifecycleScope
 import com.example.security.configureAppCheck
-import com.example.security.ensureValidAppCheckToken
 import com.example.ui.ActivationScreen
 import com.example.ui.AutoReplyScreen
 import com.example.ui.ChatScreen
@@ -76,7 +74,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -118,13 +115,6 @@ class MainActivity : ComponentActivity() {
                     DenChatAppRoot()
                 }
             }
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        lifecycleScope.launch(Dispatchers.IO) {
-            ensureValidAppCheckToken(applicationContext, forceRefresh = false)
         }
     }
 }

@@ -18,7 +18,6 @@ import androidx.core.os.BundleCompat
 import com.example.data.DenChatAiService
 import com.example.data.EmojiMirrorHelper
 import com.example.security.configureAppCheck
-import com.example.security.refreshAppCheckToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,9 +50,6 @@ class DenChatNotificationListenerService : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         configureAppCheck(this, null)
-        serviceScope.launch {
-            refreshAppCheckToken(forceRefresh = false)
-        }
     }
 
     override fun onDestroy() {

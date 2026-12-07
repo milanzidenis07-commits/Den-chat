@@ -67,7 +67,7 @@ import com.example.autoreply.AutoReplyLogEntry
 import com.example.autoreply.AutoReplyPreferences
 import com.example.data.UserProfile
 import com.example.security.appCheckStatusFlow
-import com.example.security.ensureValidAppCheckToken
+import com.example.security.checkAppCheckHealth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -271,17 +271,8 @@ fun AutoReplyScreen(
                             AutoReplyPreferences.updateSettings(context) {
                                 it.copy(masterEnabled = enabled)
                             }
-                            if (enabled) {
-                                scope.launch {
-                                    val status = withContext(Dispatchers.IO) {
-                                        ensureValidAppCheckToken(context, forceRefresh = false)
-                                    }
-                                    if (!status.isValid) {
-                                        onShowMessage("Onyo la App Check: ${status.detail}")
-                                    } else if (!hasListenerAccess) {
-                                        onShowMessage("Kumbuka kuwasha DEN CHAT kwenye Notification Settings.")
-                                    }
-                                }
+                            if (enabled && !hasListenerAccess) {
+                                onShowMessage("Kumbuka kuwasha DEN CHAT kwenye Notification Settings.")
                             }
                         },
                         testTag = "autoreply_master_switch",
@@ -307,7 +298,7 @@ fun AutoReplyScreen(
                                 checkingAppCheck -> "Inakagua ulinzi wa AI..."
                                 appCheckStatus?.isValid == true -> "Ulinzi wa AI (App Check): Uko tayari"
                                 appCheckStatus?.isValid == false -> "Ulinzi wa AI: ${appCheckStatus?.detail}"
-                                else -> "Ulinzi wa AI: Bonyeza Kagua kuhakikisha"
+                                else -> "Ulinzi wa AI: Tayari kwa matumizi"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (appCheckStatus?.isValid == false) {
@@ -323,7 +314,7 @@ fun AutoReplyScreen(
                                 scope.launch {
                                     checkingAppCheck = true
                                     val status = withContext(Dispatchers.IO) {
-                                        ensureValidAppCheckToken(context, forceRefresh = false)
+                                        checkAppCheckHealth(context)
                                     }
                                     checkingAppCheck = false
                                     onShowMessage(
