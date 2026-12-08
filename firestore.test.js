@@ -297,6 +297,38 @@ test("Chat messages subcollection: owner-isolated read/write and no shadow field
   const bob = userDb(BOB_UID, "bob@example.com");
   const now = new Date(Date.now() - 1000);
 
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore(DATABASE_ID);
+    await db.collection("invite_codes").doc("DEN-MSG-01").set({
+      code: "DEN-MSG-01",
+      creatorUid: OWNER_UID,
+      recipientLabel: "Asha",
+      targetGender: "FEMALE",
+      aiCompanionGender: "MALE",
+      aiTone: "WARM",
+      language: "SW",
+      allowCustomGender: true,
+      status: "REDEEMED",
+      maxUses: 1,
+      usedCount: 1,
+      redeemedByUid: ASHA_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(ASHA_UID).set({
+      userId: ASHA_UID,
+      displayName: "Asha",
+      userGender: "FEMALE",
+      aiCompanionGender: "MALE",
+      aiTone: "WARM",
+      language: "SW",
+      activatedCode: "DEN-MSG-01",
+      role: "MEMBER",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
   await assertSucceeds(
     asha.collection("users").doc(ASHA_UID).collection("messages").doc("msg_01").set({
       userId: ASHA_UID,
@@ -337,6 +369,101 @@ test("Chat messages subcollection: owner-isolated read/write and no shadow field
       userGenderSnapshot: "FEMALE",
       aiCompanionGenderSnapshot: "MALE",
       createdAt: now,
+    })
+  );
+});
+
+test("Owner can revoke an already REDEEMED code, blocking member writes until restored or replaced", async () => {
+  const owner = ownerDb(true);
+  const asha = userDb(ASHA_UID, "asha@example.com");
+  const t1 = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    owner.collection("invite_codes").doc("DEN-REVOKE-01").set({
+      code: "DEN-REVOKE-01",
+      creatorUid: OWNER_UID,
+      recipientLabel: "Asha",
+      targetGender: "FEMALE",
+      aiCompanionGender: "MALE",
+      aiTone: "WARM",
+      language: "SW",
+      allowCustomGender: true,
+      status: "ACTIVE",
+      maxUses: 1,
+      usedCount: 0,
+      createdAt: t1,
+      updatedAt: t1,
+    })
+  );
+
+  const t2 = new Date(Date.now() - 3000);
+  const batch = asha.batch();
+  batch.update(asha.collection("invite_codes").doc("DEN-REVOKE-01"), {
+    usedCount: 1,
+    status: "REDEEMED",
+    redeemedByUid: ASHA_UID,
+    updatedAt: t2,
+  });
+  batch.set(asha.collection("users").doc(ASHA_UID), {
+    userId: ASHA_UID,
+    displayName: "Asha",
+    userGender: "FEMALE",
+    aiCompanionGender: "MALE",
+    aiTone: "WARM",
+    language: "SW",
+    activatedCode: "DEN-REVOKE-01",
+    role: "MEMBER",
+    createdAt: t2,
+    updatedAt: t2,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Owner revokes the REDEEMED code
+  await assertSucceeds(
+    owner.collection("invite_codes").doc("DEN-REVOKE-01").update({
+      status: "REVOKED",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Member can still observe their code status to see REVOKED
+  await assertSucceeds(asha.collection("invite_codes").doc("DEN-REVOKE-01").get());
+
+  // While REVOKED, member cannot update persona or send messages
+  await assertFails(
+    asha.collection("users").doc(ASHA_UID).update({
+      aiTone: "CALM",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    asha.collection("users").doc(ASHA_UID).collection("messages").doc("msg_blocked").set({
+      userId: ASHA_UID,
+      sender: "USER",
+      text: "Blocked message",
+      userGenderSnapshot: "FEMALE",
+      aiCompanionGenderSnapshot: "MALE",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner restores access back to REDEEMED (1/1 usedCount unchanged)
+  await assertSucceeds(
+    owner.collection("invite_codes").doc("DEN-REVOKE-01").update({
+      status: "REDEEMED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Member can write messages and update profile again
+  await assertSucceeds(
+    asha.collection("users").doc(ASHA_UID).collection("messages").doc("msg_restored").set({
+      userId: ASHA_UID,
+      sender: "USER",
+      text: "Access restored!",
+      userGenderSnapshot: "FEMALE",
+      aiCompanionGenderSnapshot: "MALE",
+      createdAt: new Date(Date.now() - 200),
     })
   );
 });

@@ -98,7 +98,16 @@ service cloud.firestore {
 
     function isValidCodeRedemption(codeId) {
       return isValidCodeId(codeId) &&
-             getAfter(/databases/$(database)/documents/invite_codes/$(codeId)).data.redeemedByUid == request.auth.uid;
+             exists(/databases/$(database)/documents/invite_codes/$(codeId)) &&
+             get(/databases/$(database)/documents/invite_codes/$(codeId)).data.status == 'ACTIVE' &&
+             getAfter(/databases/$(database)/documents/invite_codes/$(codeId)).data.redeemedByUid == request.auth.uid &&
+             getAfter(/databases/$(database)/documents/invite_codes/$(codeId)).data.status != 'REVOKED';
+    }
+
+    function isCodeActiveForMember(codeId) {
+      return isValidCodeId(codeId) &&
+             exists(/databases/$(database)/documents/invite_codes/$(codeId)) &&
+             get(/databases/$(database)/documents/invite_codes/$(codeId)).data.status != 'REVOKED';
     }
 
     // --- Admin Registry (read-only by self) ---
@@ -135,9 +144,10 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().role == existing().role &&
                        (
-                         // Action 1: Update persona preferences (role & activatedCode stay immutable)
+                         // Action 1: Update persona preferences (role & activatedCode stay immutable; denied if code revoked)
                          (
                            incoming().activatedCode == existing().activatedCode &&
+                           (isAdmin() || isCodeActiveForMember(existing().activatedCode)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'displayName', 'userGender', 'aiCompanionGender',
                              'aiTone', 'language', 'customPersonaNote', 'updatedAt'
@@ -170,7 +180,14 @@ service cloud.firestore {
                            'userId', 'sender', 'text',
                            'userGenderSnapshot', 'aiCompanionGenderSnapshot', 'createdAt'
                          ]) &&
-                         isValidChatMessage(incoming());
+                         isValidChatMessage(incoming()) &&
+                         (
+                           isAdmin() ||
+                           (
+                             exists(/databases/$(database)/documents/users/$(userId)) &&
+                             isCodeActiveForMember(get(/databases/$(database)/documents/users/$(userId)).data.activatedCode)
+                           )
+                         );
 
         allow delete: if isOwner(userId) && isValidId(messageId);
       }

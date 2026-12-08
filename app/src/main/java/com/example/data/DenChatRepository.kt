@@ -139,6 +139,37 @@ class DenChatRepository(
         )
     }
 
+    fun observeInviteCodeStatus(rawCode: String): Flow<InviteStatus> = flow {
+        val code = normalizeCode(rawCode)
+        if (code == "OWNER" || !isValidCodeFormat(code)) {
+            emit(InviteStatus.ACTIVE)
+            return@flow
+        }
+        val path = "invite_codes/$code"
+        emitAll(
+            db.collection("invite_codes").document(code)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) {
+                        InviteStatus.REVOKED
+                    } else {
+                        InviteStatus.fromRaw(snapshot.getString("status"))
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser != null) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
     suspend fun createOwnerProfile(
         userId: String,
         displayName: String,

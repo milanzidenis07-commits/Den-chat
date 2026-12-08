@@ -68,7 +68,7 @@ class DenChatNotificationListenerService : NotificationListenerService() {
         if (notification.category == Notification.CATEGORY_CALL) return
 
         val settings = AutoReplyPreferences.readSettings(this)
-        if (!settings.masterEnabled) return
+        if (!settings.masterEnabled || AutoReplyPreferences.isAccessRevoked(this)) return
 
         val channelLabel = when {
             sbn.packageName in AutoReplyPreferences.WHATSAPP_PACKAGES -> {

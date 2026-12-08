@@ -16,6 +16,7 @@ import com.example.data.UserProfile
 import com.example.data.UserRole
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -38,6 +41,12 @@ sealed interface CodeLookupState {
     data object Loading : CodeLookupState
     data class Found(val inviteCode: InviteCode) : CodeLookupState
     data class Error(val message: String) : CodeLookupState
+}
+
+enum class CodeAccessState {
+    CHECKING,
+    ALLOWED,
+    REVOKED,
 }
 
 class DenChatViewModel(
@@ -104,6 +113,39 @@ class DenChatViewModel(
         } else {
             MutableStateFlow(UiState.Success(emptyList()))
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val accessState: StateFlow<CodeAccessState> =
+        profileState.flatMapLatest { state ->
+            when (state) {
+                is UiState.Loading -> flowOf(CodeAccessState.CHECKING)
+                is UiState.Error -> flowOf(CodeAccessState.ALLOWED)
+                is UiState.Success -> {
+                    val profile = state.data
+                    if (profile == null || canManageCodes(profile) || profile.activatedCode == "OWNER") {
+                        flowOf(CodeAccessState.ALLOWED)
+                    } else {
+                        repository.observeInviteCodeStatus(profile.activatedCode)
+                            .map { status ->
+                                if (status == InviteStatus.REVOKED) {
+                                    CodeAccessState.REVOKED
+                                } else {
+                                    CodeAccessState.ALLOWED
+                                }
+                            }
+                            .catch { error ->
+                                if (error is CancellationException) throw error
+                                Log.w(TAG, "Failed to verify invite access status", error)
+                                emit(CodeAccessState.ALLOWED)
+                            }
+                    }
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = CodeAccessState.CHECKING,
+        )
 
     private val _isAiGenerating = MutableStateFlow(false)
     val isAiGenerating: StateFlow<Boolean> = _isAiGenerating.asStateFlow()
@@ -372,15 +414,27 @@ class DenChatViewModel(
 
     fun toggleInviteStatus(inviteCode: InviteCode) {
         val nextStatus = when (inviteCode.resolvedStatus()) {
-            InviteStatus.ACTIVE -> InviteStatus.REVOKED
-            InviteStatus.REVOKED -> InviteStatus.ACTIVE
-            InviteStatus.REDEEMED -> return
+            InviteStatus.ACTIVE, InviteStatus.REDEEMED -> InviteStatus.REVOKED
+            InviteStatus.REVOKED -> if (inviteCode.usedCount >= inviteCode.maxUses) {
+                InviteStatus.REDEEMED
+            } else {
+                InviteStatus.ACTIVE
+            }
         }
         viewModelScope.launch {
             val result = repository.updateInviteCodeStatus(inviteCode.code, nextStatus)
-            result.onFailure {
-                _statusBanner.value = it.localizedMessage ?: "Imeshindikana kubadili hali ya code."
-            }
+            result.fold(
+                onSuccess = {
+                    _statusBanner.value = if (nextStatus == InviteStatus.REVOKED) {
+                        "Ufikiaji wa code '${inviteCode.code}' umefungwa! Mpokeaji hataweza kutumia app."
+                    } else {
+                        "Ufikiaji wa code '${inviteCode.code}' umerudishwa!"
+                    }
+                },
+                onFailure = {
+                    _statusBanner.value = it.localizedMessage ?: "Imeshindikana kubadili hali ya code."
+                }
+            )
         }
     }
 

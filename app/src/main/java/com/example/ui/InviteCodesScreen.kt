@@ -499,18 +499,23 @@ private fun InviteCodeCard(
                             tint = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    if (status != InviteStatus.REDEEMED) {
-                        IconButton(onClick = onToggleStatus) {
-                            Icon(
-                                imageVector = if (status == InviteStatus.ACTIVE) {
-                                    Icons.Rounded.Block
-                                } else {
-                                    Icons.Rounded.CheckCircle
-                                },
-                                contentDescription = if (status == InviteStatus.ACTIVE) "Funga Code" else "Washa Code",
-                                tint = if (status == InviteStatus.ACTIVE) ErrorCoral else SuccessMint,
-                            )
-                        }
+                    IconButton(
+                        onClick = onToggleStatus,
+                        modifier = Modifier.testTag("toggle_invite_status_${invite.code}"),
+                    ) {
+                        Icon(
+                            imageVector = if (status == InviteStatus.REVOKED) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.Block
+                            },
+                            contentDescription = if (status == InviteStatus.REVOKED) {
+                                "Rudisha ufikiaji wa code"
+                            } else {
+                                "Funga ufikiaji wa code"
+                            },
+                            tint = if (status == InviteStatus.REVOKED) SuccessMint else ErrorCoral,
+                        )
                     }
                 }
             }

@@ -70,6 +70,7 @@ import com.example.ui.components.ToneSelectorRow
 fun ActivationScreen(
     viewModel: DenChatViewModel,
     onSignOutClick: () -> Unit,
+    profileExists: Boolean = false,
 ) {
     val codeLookupState by viewModel.codeLookupState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -453,7 +454,7 @@ fun ActivationScreen(
                                                 chosenTone = aiTone,
                                                 chosenLanguage = language,
                                                 customNote = customNote,
-                                                profileExists = false,
+                                                profileExists = profileExists,
                                             )
                                         },
                                         enabled = !isBusy,

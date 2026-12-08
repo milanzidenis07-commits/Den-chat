@@ -63,9 +63,11 @@ import com.example.data.UserProfile
 import com.example.ui.ActivationScreen
 import com.example.ui.AutoReplyScreen
 import com.example.ui.ChatScreen
+import com.example.ui.CodeAccessState
 import com.example.ui.DenChatViewModel
 import com.example.ui.InviteCodesScreen
 import com.example.ui.PersonaStudioScreen
+import com.example.ui.RevokedAccessScreen
 import com.example.ui.UiState
 import com.example.ui.theme.DenChatTheme
 import com.google.firebase.Firebase
@@ -119,8 +121,12 @@ class MainActivity : ComponentActivity() {
 fun DenChatAppRoot(auth: FirebaseAuth = Firebase.auth) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
+    val rootContext = LocalContext.current
 
     if (user == null) {
+        LaunchedEffect(Unit) {
+            AutoReplyPreferences.setAccessRevoked(rootContext, false)
+        }
         AuthScreen(onAuthSuccess = { /* AuthStateListener updates automatically */ })
     } else {
         val uid = user.uid
@@ -160,6 +166,17 @@ private fun AuthenticatedDenChatHost(viewModel: DenChatViewModel) {
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
+    val accessState by viewModel.accessState.collectAsStateWithLifecycle()
+    var enterNewCodeWhileRevoked by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(accessState) {
+        if (accessState == CodeAccessState.ALLOWED) {
+            enterNewCodeWhileRevoked = false
+        }
+        if (accessState != CodeAccessState.CHECKING) {
+            AutoReplyPreferences.setAccessRevoked(context, accessState == CodeAccessState.REVOKED)
+        }
+    }
 
     val handleSignOut: () -> Unit = {
         signOut(credentialManager = credentialManager, scope = scope)
@@ -193,13 +210,41 @@ private fun AuthenticatedDenChatHost(viewModel: DenChatViewModel) {
                 ActivationScreen(
                     viewModel = viewModel,
                     onSignOutClick = handleSignOut,
+                    profileExists = false,
                 )
             } else {
-                DenChatMainScaffold(
-                    viewModel = viewModel,
-                    profile = profile,
-                    onSignOutClick = handleSignOut,
-                )
+                when (accessState) {
+                    CodeAccessState.CHECKING -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    CodeAccessState.REVOKED -> {
+                        if (enterNewCodeWhileRevoked) {
+                            BackHandler { enterNewCodeWhileRevoked = false }
+                            ActivationScreen(
+                                viewModel = viewModel,
+                                onSignOutClick = handleSignOut,
+                                profileExists = true,
+                            )
+                        } else {
+                            RevokedAccessScreen(
+                                activatedCode = profile.activatedCode,
+                                onEnterNewCode = { enterNewCodeWhileRevoked = true },
+                                onSignOutClick = handleSignOut,
+                            )
+                        }
+                    }
+
+                    CodeAccessState.ALLOWED -> {
+                        DenChatMainScaffold(
+                            viewModel = viewModel,
+                            profile = profile,
+                            onSignOutClick = handleSignOut,
+                        )
+                    }
+                }
             }
         }
     }

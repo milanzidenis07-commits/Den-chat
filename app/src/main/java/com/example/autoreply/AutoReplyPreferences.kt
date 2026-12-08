@@ -100,6 +100,7 @@ object AutoReplyPreferences {
 
     private const val KEY_LOGS_JSON = "reply_logs_json"
     private const val KEY_SHARE_DOWNLOAD_URL = "share_download_url"
+    private const val KEY_ACCESS_REVOKED = "access_revoked"
     private const val MAX_LOGS = 25
     private const val MAX_THREAD_MESSAGES = 16
     private const val MAX_OBSERVED_SENDERS = 30
@@ -423,6 +424,15 @@ object AutoReplyPreferences {
     fun saveShareDownloadUrl(context: Context, url: String) {
         prefs(context).edit()
             .putString(KEY_SHARE_DOWNLOAD_URL, url.trim())
+            .apply()
+    }
+
+    fun isAccessRevoked(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ACCESS_REVOKED, false)
+
+    fun setAccessRevoked(context: Context, revoked: Boolean) {
+        prefs(context).edit()
+            .putBoolean(KEY_ACCESS_REVOKED, revoked)
             .apply()
     }
 
